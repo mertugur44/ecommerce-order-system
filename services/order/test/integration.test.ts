@@ -6,6 +6,8 @@ import type { INestApplication } from '@nestjs/common';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { createApp } from '../src/app.js';
 import { Database } from '../src/database.js';
+import { Lifecycle } from '../src/lifecycle.js';
+import { event, paymentEvent } from '../../shared/events.js';
 
 let container: StartedPostgreSqlContainer;
 let app: INestApplication;
@@ -33,7 +35,7 @@ const catalog = createServer((req, res) => {
   res.end(JSON.stringify({
     id, status: 'published',
     variants: (id === secondId ? ['C'] : [
-      'A', 'B', 'RACE', 'RETRY', 'FAIL', 'LOAD', 'STATE', 'PAIR', 'OUTAGE', 'INVALID', 'EARLY',
+      'A', 'B', 'RACE', 'RETRY', 'FAIL', 'LOAD', 'STATE', 'PAIR', 'OUTAGE', 'INVALID', 'EARLY', 'DEADLINE',
     ])
       .map(sku => ({ sku, priceKurus: price })),
   }));
@@ -250,6 +252,45 @@ test('database enforces the initial state and valid transitions', async () => {
   await change(two.data.id, 'ONAYLANDI');
   await change(two.data.id, 'IADE_EDILDI');
   await assert.rejects(change(two.data.id, 'ODEME_BEKLIYOR'), { code: '23514' });
+});
+
+test('payment waiting on a row lock across the deadline cancels and restores stock once', async () => {
+  await stock('DEADLINE', 1);
+  const { data } = await buy(order('DEADLINE'));
+  const db = app.get(Database);
+  const lifecycle = app.get(Lifecycle);
+  const message = paymentEvent.parse(event('PaymentSucceeded', data.id, data.totalKurus, 'deadline'));
+  const apply = () => db.process(message, lifecycle.apply.bind(lifecycle));
+  // Hold the row without changing its version, so PostgreSQL cannot re-evaluate
+  // the projection just because another transaction updated the order.
+  await db.pool.query("UPDATE orders SET created_at = now() - interval '899 seconds' WHERE id = $1", [data.id]);
+  let pending: Promise<void> | undefined;
+  await db.transaction(async client => {
+    await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [data.id]);
+    pending = apply();
+    for (;;) {
+      const { rows: [wait] } = await client.query(
+        `SELECT EXISTS (
+           SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+         ) AS blocked,
+                EXTRACT(epoch FROM created_at + interval '15 minutes' - clock_timestamp()) AS remaining
+         FROM orders WHERE id = $1`, [data.id],
+      );
+      assert.ok(Number(wait.remaining) > 0, 'Payment must reach the lock before expiry');
+      if (wait.blocked) {
+        await client.query('SELECT pg_sleep($1)', [wait.remaining]);
+        break;
+      }
+      await client.query('SELECT pg_sleep(0.01)');
+    }
+  });
+  await Promise.all([pending, apply(), lifecycle.expire()]);
+  assert.equal((await lifecycle.status(data.id)).status, 'IPTAL');
+  assert.equal(await stock('DEADLINE'), 1);
+  const { rows } = await db.pool.query(
+    "SELECT payload->>'type' AS type FROM outbox WHERE payload->>'orderId' = $1 ORDER BY sequence", [data.id],
+  );
+  assert.deepEqual(rows.map(row => row.type), ['OrderCreated', 'OrderCancelled', 'RefundRequested']);
 });
 
 test('measure successful order creation p95 under concurrent load', async t => {

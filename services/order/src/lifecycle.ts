@@ -19,9 +19,10 @@ export class Lifecycle {
   constructor(private readonly db: Database) {}
 
   private async lock(client: PoolClient, id: string) {
+    // Evaluate the deadline after the lock wait, even if the holder made no update.
     const { rows: [order] } = await client.query<Order>(
-      `SELECT *, created_at + interval '15 minutes' <= clock_timestamp() AS expired
-       FROM orders WHERE id = $1 FOR UPDATE`, [id],
+      `WITH locked AS MATERIALIZED (SELECT * FROM orders WHERE id = $1 FOR UPDATE)
+       SELECT *, created_at + interval '15 minutes' <= clock_timestamp() AS expired FROM locked`, [id],
     );
     if (!order) throw new NotFoundException('Order not found');
     return order;

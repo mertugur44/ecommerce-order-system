@@ -40,3 +40,11 @@ Sipariş kimliği, oluşturulma zamanı ve takip kimliği ileride olay kaydına 
 | Ödeme sağlayıcısı bir arayüz üzerinden bağlanır. Yerel yönetici sahte sonucun başarılı veya başarısız olmasını seçer. | Ağ veya kart verisi olmadan kararlı testler yapılabilir. İptal bilgisi ödeme kaydında saklanır. | Rastgele sonuçlar tekrarlanabilir hata testlerini zorlaştırırdı. |
 
 Yerelde Apache Kafka tek düğümde çalışır. TypeScript istemcisi olarak yerel ikili bağımlılık gerektirmeyen @platformatic/kafka kullanılır. Sipariş ve ödeme servisleri birbirlerinin veritabanına bağlanmaz. Stok iadesi yönetici stok eklemesinden sonra da yapılabilsin diye stok sütunu bigint olarak genişletildi.
+
+Süre kontrolü satır kilidi alındıktan sonra yapılır. PostgreSQL, aynı sorguda kilit beklerken daha önce hesaplanan süreyi kullanabilir. Kilitli satır önce ayrı bir ara sonuçta alınır. Böylece bekleme sırasında 15 dakikayı aşan ödeme iptal ve iade akışına girer.
+
+## 5. aşama için dış ödeme sağlayıcısı riski
+
+Sahte sağlayıcının işlem içinde çağrılması yerel testlerde güvenlidir. Gerçek sağlayıcı tahsilatı veya iadeyi tamamladıktan sonra ağ yanıtı kaybolabilir ya da PostgreSQL işlemi geri alınabilir. Veritabanı geri alması dış işlemi geri almaz. Aynı çağrıyı yeniden göndermek ikinci bir tahsilat veya iade yaratabilir. Ağ beklerken satır kilidini tutmak da diğer işlemleri geciktirir.
+
+Gerçek entegrasyon öncesinde tahsilat ve iade için ayrı, kalıcı işlem kimlikleriyle niyet kaydı oluşturulmalı. Sağlayıcı çağrısı veritabanı işlemi dışında yapılmalı. Sağlayıcının desteklediği tekrar önleme mekanizması doğrulanmalı ve varsa aynı işlem anahtarı kullanılmalı. Belirsiz sonuçta yeniden denemeden önce sağlayıcıdan işlem durumu sorgulanmalı. Sonuç doğrulanamıyorsa işlem mutabakat için bekletilmeli. Doğrulanmış sonuç ve ilgili outbox olayı tek yerel işlemde kaydedilmeli. Sağlayıcı başarısından hemen sonra süreç kesintisi ve yanıt kaybı ayrı kabul testleri olmalı.

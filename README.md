@@ -171,7 +171,7 @@ npm run build
 npm test
 ```
 
-The local suite passed 29 unit tests and 26 integration tests. With one unit available, 50 concurrent orders produced one reservation, 49 conflicts and zero oversold units. All three orders created during payment downtime reached confirmation after restart and simulated settlement. Tests cover replay, expiry, delayed success, refunds, dead letters and the original catalog behavior. Compose verification used the real product service and both databases. A pending outbox record survived a forced order-process stop while Kafka was offline and was published after restart.
+The local suite passed 29 unit tests and 27 integration tests. With one unit available, 50 concurrent orders produced one reservation, 49 conflicts and zero oversold units. All three orders created during payment downtime reached confirmation after restart and simulated settlement. Tests cover replay, expiry during a row lock wait, delayed success, refunds, dead letters and the original catalog behavior. Compose verification used the real product service and both databases. A pending outbox record survived a forced order-process stop while Kafka was offline and was published after restart.
 
 For direct execution outside Docker, set `MONGODB_URI` to a reachable MongoDB instance and run `npm run build`, `npm run seed` and `npm start`. Defaults use `127.0.0.1:3000`, MongoDB on `127.0.0.1:27017` and the local `storage` directory. See `.env.example` for variable names.
 
