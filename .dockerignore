@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!services/
+!services/product/
+!services/product/src/
+!services/product/src/**
+!services/product/samples/
+!services/product/samples/**

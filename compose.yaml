@@ -1,0 +1,35 @@
+name: ecommerce-order-system
+services:
+  mongo:
+    image: mongo:8.0
+    volumes:
+      - catalog:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ping:1}).ok || quit(1)"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+  product:
+    build: .
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGODB_URI: mongodb://mongo:27017
+      IMAGE_DIR: /app/storage
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      PORT: 3000
+      HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/products?limit=1').then(r => process.exit(r.ok ? 0 : 1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+      start_period: 5s
+    volumes:
+      - images:/app/storage
+volumes:
+  catalog:
+  images:

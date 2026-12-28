@@ -1,0 +1,39 @@
+{
+  "name": "ecommerce-order-system",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0 || ^26.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint services",
+    "start": "node --env-file-if-exists=.env dist/services/product/src/main.js",
+    "seed": "node --env-file-if-exists=.env dist/services/product/src/seed.js",
+    "test": "npm run build && node --test dist/services/product/test/*.test.js",
+    "test:unit": "node --test dist/services/product/test/unit.test.js",
+    "test:integration": "node --test dist/services/product/test/integration.test.js"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.7.6",
+    "@nestjs/core": "^12.7.6",
+    "@nestjs/platform-express": "^12.7.6",
+    "express": "^5.3.0",
+    "mongodb": "^8.0.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@testcontainers/mongodb": "^12.2.4",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0"
+  }
+}
