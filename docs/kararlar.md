@@ -27,3 +27,24 @@ MongoDB ve disk ayrı kaynaklardır. Yüklemede dosya önce yazılır. Silmede �
 | Stok yönetimi, mevcut yerel Bearer korumasıyla imzalı adet değişimi uygular. | Eşzamanlı düzeltmeler birbirini ezmez. Sıfırın altına düşen veya üst sınırı aşan güncellemeler reddedilir. | Mutlak stok değerini yazmak eşzamanlı rezervasyonları kaybettirebilir. |
 
 Sipariş kimliği, oluşturulma zamanı ve takip kimliği ileride olay kaydına bağlanabilir. Siparişin yazıldığı işlem, Outbox kaydının da ekleneceği yerdir. Bu aşamada rezervasyonlar ödeme beklerken kalıcıdır.
+
+## 3. aşama · Kafka ve sahte ödeme
+
+| Karar | Gerekçe | Düşünülen alternatif |
+| --- | --- | --- |
+| Her servis kendi PostgreSQL veritabanında iş kaydıyla birlikte outbox satırı ekler. Yayıncı en eski bekleyen satırı kilitler ve Kafka onayından sonra yayımlandı olarak işaretler. | Kesinti sonrası bekleyen kayıt yeniden denenir. Aynı siparişin olay sırası korunur. | İşlem tamamlandıktan sonra doğrudan yayın yapmak aradaki çökmede olay kaybına yol açardı. |
+| Kafka anahtarı sipariş kimliğidir. Tüketici olay kimliğini iş değişikliğiyle aynı işlemde kaydeder ve sonra konumu onaylar. | Yayın onayı ile veritabanı kaydı arasında kesinti olduğunda aynı olay yeniden gelebilir. Benzersiz olay kimliği ve durum kontrolleri tekrarın etkisini sınırlar. | Otomatik konum onayı, kayıt başarısız olsa bile mesajı atlayabilirdi. |
+| Üç denemeden sonra kaynak konumuyla birlikte ilgili hata konusuna yazılır. Hata konusu onaylanmazsa kaynak konumu ilerletilmez. | Hatalı olay izlenebilir ve yeniden işlenebilir. | Sonsuz tüketici döngüsü aynı bölümde sonraki olayları bloke ederdi. |
+| Ödeme süresi siparişin kalıcı oluşturulma zamanından hesaplanır. Periyodik tarama ve ödeme tüketicisi satır kilidi altında aynı süreyi kontrol eder. | Yeniden başlatma süreyi sıfırlamaz. Eşzamanlı iptal ve ödeme stok iadesini iki kez çalıştıramaz. | Bellekte sipariş başına zamanlayıcı süreç kapanınca kaybolurdu. |
+| İptal edilen siparişin geç ödemesi iade edilir ve sipariş IPTAL kalır. Normal iade yalnız onaylı siparişte başlatılır. | İptalde açılan stok ikinci kez eklenmez. Normal iadede stok ancak PaymentRefunded geldiğinde açılır. | İptalden sonra siparişi onaylamak veya yeniden stok eklemek tutarsızlık yaratırdı. |
+| Ödeme sağlayıcısı bir arayüz üzerinden bağlanır. Yerel yönetici sahte sonucun başarılı veya başarısız olmasını seçer. | Ağ veya kart verisi olmadan kararlı testler yapılabilir. İptal bilgisi ödeme kaydında saklanır. | Rastgele sonuçlar tekrarlanabilir hata testlerini zorlaştırırdı. |
+
+Yerelde Apache Kafka tek düğümde çalışır. TypeScript istemcisi olarak yerel ikili bağımlılık gerektirmeyen @platformatic/kafka kullanılır. Sipariş ve ödeme servisleri birbirlerinin veritabanına bağlanmaz. Stok iadesi yönetici stok eklemesinden sonra da yapılabilsin diye stok sütunu bigint olarak genişletildi.
+
+Süre kontrolü satır kilidi alındıktan sonra yapılır. PostgreSQL, aynı sorguda kilit beklerken daha önce hesaplanan süreyi kullanabilir. Kilitli satır önce ayrı bir ara sonuçta alınır. Böylece bekleme sırasında 15 dakikayı aşan ödeme iptal ve iade akışına girer.
+
+## 5. aşama için dış ödeme sağlayıcısı riski
+
+Sahte sağlayıcının işlem içinde çağrılması yerel testlerde güvenlidir. Gerçek sağlayıcı tahsilatı veya iadeyi tamamladıktan sonra ağ yanıtı kaybolabilir ya da PostgreSQL işlemi geri alınabilir. Veritabanı geri alması dış işlemi geri almaz. Aynı çağrıyı yeniden göndermek ikinci bir tahsilat veya iade yaratabilir. Ağ beklerken satır kilidini tutmak da diğer işlemleri geciktirir.
+
+Gerçek entegrasyon öncesinde tahsilat ve iade için ayrı, kalıcı işlem kimlikleriyle niyet kaydı oluşturulmalı. Sağlayıcı çağrısı veritabanı işlemi dışında yapılmalı. Sağlayıcının desteklediği tekrar önleme mekanizması doğrulanmalı ve varsa aynı işlem anahtarı kullanılmalı. Belirsiz sonuçta yeniden denemeden önce sağlayıcıdan işlem durumu sorgulanmalı. Sonuç doğrulanamıyorsa işlem mutabakat için bekletilmeli. Doğrulanmış sonuç ve ilgili outbox olayı tek yerel işlemde kaydedilmeli. Sağlayıcı başarısından hemen sonra süreç kesintisi ve yanıt kaybı ayrı kabul testleri olmalı.
