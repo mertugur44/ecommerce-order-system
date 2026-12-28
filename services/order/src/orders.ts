@@ -1,6 +1,8 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { PoolClient } from 'pg';
+import { enqueue } from '../../shared/database.js';
+import { event } from '../../shared/events.js';
 import { Catalog } from './catalog.js';
 import { Database } from './database.js';
 import { initialStatus, OrderInput, PricedItem, Status, totalKurus } from './domain.js';
@@ -73,6 +75,7 @@ export class Orders {
           [id, item.sku, item.productId, item.quantity, item.priceKurus],
         );
       }
+      await enqueue(client, event('OrderCreated', id, total, correlationId));
       return { id, status: initialStatus, createdAt: inserted.created_at, totalKurus: total, items };
     });
   }
@@ -80,7 +83,7 @@ export class Orders {
   async stock(sku: string) {
     const { rows: [row] } = await this.db.pool.query('SELECT sku, available FROM stock WHERE sku = $1', [sku]);
     if (!row) throw new NotFoundException('Unknown stock record');
-    return row;
+    return { sku: row.sku, available: Number(row.available) };
   }
 
   async adjust(sku: string, delta: number) {
@@ -89,9 +92,9 @@ export class Orders {
          ON CONFLICT (sku) DO UPDATE SET available = stock.available + EXCLUDED.available
          WHERE stock.available <= 2147483647 - EXCLUDED.available RETURNING sku, available`
       : `UPDATE stock SET available = available + $2
-         WHERE sku = $1 AND available >= -$2::integer RETURNING sku, available`;
+         WHERE sku = $1 AND available >= -$2::bigint RETURNING sku, available`;
     const { rows: [row] } = await this.db.pool.query(sql, [sku, delta]);
     if (!row) throw new ConflictException('Adjustment outside stock limits');
-    return row;
+    return { sku: row.sku, available: Number(row.available) };
   }
 }

@@ -40,7 +40,8 @@ const catalog = createServer((req, res) => {
 });
 
 async function start() {
-  app = await createApp();
+  // Exercise the HTTP and transaction paths independently of the Kafka suite.
+  app = await createApp(false);
   await app.listen(0, '127.0.0.1');
   base = await app.getUrl();
 }

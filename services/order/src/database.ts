@@ -1,25 +1,26 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { Pool, PoolClient } from 'pg';
+import { Injectable } from '@nestjs/common';
+import { ServiceDatabase } from '../../shared/database.js';
 import { initialStatus, transitions } from './domain.js';
 
 // Only fixed domain constants enter this DDL. Request values always use parameters.
 const permitted = transitions.map(([from, to]) => `('${from}', '${to}')`).join(', ');
 
 @Injectable()
-export class Database {
-  readonly pool = new Pool({
-    password: process.env.POSTGRES_PASSWORD,
-    connectionTimeoutMillis: 5000,
-    statement_timeout: 5000,
-  });
-
-  async onModuleInit() {
-    this.pool.on('error', () => Logger.error('Idle database connection failed', 'PostgreSQL'));
-    await this.pool.query(`
+export class Database extends ServiceDatabase {
+  constructor() {
+    super(process.env.POSTGRES_PASSWORD, `
       CREATE TABLE IF NOT EXISTS stock (
         sku text PRIMARY KEY,
-        available integer NOT NULL CHECK (available >= 0)
+        available bigint NOT NULL CHECK (available >= 0)
       );
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+                   AND table_name = 'stock' AND column_name = 'available' AND data_type = 'integer') THEN
+          ALTER TABLE stock ALTER COLUMN available TYPE bigint;
+        END IF;
+      END;
+      $$;
       CREATE TABLE IF NOT EXISTS orders (
         id uuid PRIMARY KEY,
         idempotency_key text NOT NULL UNIQUE,
@@ -30,6 +31,8 @@ export class Database {
         total_kurus bigint NOT NULL CHECK (total_kurus BETWEEN 1 AND 9007199254740991),
         created_at timestamptz NOT NULL DEFAULT now()
       );
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_requested boolean NOT NULL DEFAULT false;
+      CREATE INDEX IF NOT EXISTS pending_orders ON orders (created_at) WHERE status = 'ODEME_BEKLIYOR';
       CREATE TABLE IF NOT EXISTS order_items (
         order_id uuid REFERENCES orders(id),
         sku text REFERENCES stock(sku),
@@ -58,25 +61,5 @@ export class Database {
       CREATE OR REPLACE TRIGGER order_item_guard BEFORE UPDATE OR DELETE ON order_items
         FOR EACH ROW EXECUTE FUNCTION reject_item_change();
     `);
-  }
-
-  async onModuleDestroy() {
-    await this.pool.end();
-  }
-
-  async transaction<T>(action: (client: PoolClient) => Promise<T>) {
-    const client = await this.pool.connect();
-    let discard = false;
-    try {
-      await client.query('BEGIN');
-      const result = await action(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => { discard = true; });
-      throw error;
-    } finally {
-      client.release(discard);
-    }
   }
 }
