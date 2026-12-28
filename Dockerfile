@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --ignore-scripts
 COPY tsconfig.json ./
-COPY services/product/src services/product/src
+COPY services services
 RUN npm run build
 
 FROM node:24-bookworm-slim

@@ -1,9 +1,9 @@
-import { BadRequestException } from '@nestjs/common';
+import { skuSchema } from '../../shared/validation.js';
 import { z } from 'zod';
 
 const text = z.string().trim().min(1).max(100);
 const variant = {
-  sku: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9_-]{0,63}$/),
+  sku: skuSchema,
   priceKurus: z.int().positive(),
   color: text,
 };
@@ -52,13 +52,3 @@ export const imageId = z.uuidv4();
 export const orderSchema = z.strictObject({
   imageIds: z.array(imageId).max(10).refine(ids => new Set(ids).size === ids.length),
 });
-
-export function validate<T>(schema: z.ZodType<T>, input: unknown): T {
-  const result = schema.safeParse(input);
-  if (!result.success) {
-    throw new BadRequestException(result.error.issues.map(issue =>
-      `${issue.path.join('.')}: ${issue.message}`,
-    ));
-  }
-  return result.data;
-}

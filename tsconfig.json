@@ -13,5 +13,5 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true
   },
-  "include": ["services/product/**/*.ts"]
+  "include": ["services/**/*.ts"]
 }
