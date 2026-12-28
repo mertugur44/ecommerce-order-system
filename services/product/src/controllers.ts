@@ -1,32 +1,19 @@
 import {
-  BadRequestException, Body, CanActivate, Controller, Delete, ExecutionContext, Get, Header,
-  HttpCode, Injectable, Param, Post, Put, Query, StreamableFile, UnauthorizedException,
+  BadRequestException, Body, Controller, Delete, Get, Header,
+  HttpCode, Param, Post, Put, Query, StreamableFile,
   UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { timingSafeEqual } from 'node:crypto';
+import { AdminGuard } from '../../shared/http.js';
+import { validate } from '../../shared/validation.js';
 import { ObjectId } from 'mongodb';
 import { Products } from './products.js';
-import { imageId, listSchema, orderSchema, productSchema, validate } from './schema.js';
+import { imageId, listSchema, orderSchema, productSchema } from './schema.js';
 import { maxBytes } from './images.js';
 
 function productId(id: string) {
   if (!/^[a-f0-9]{24}$/i.test(id)) throw new BadRequestException('Invalid product ID');
   return new ObjectId(id);
-}
-
-@Injectable()
-export class AdminGuard implements CanActivate {
-  canActivate(context: ExecutionContext) {
-    const token = process.env.ADMIN_TOKEN?.trim();
-    const authorization = context.switchToHttp().getRequest().headers.authorization;
-    if (token && typeof authorization === 'string') {
-      const expected = Buffer.from(`Bearer ${token}`);
-      const supplied = Buffer.from(authorization);
-      if (expected.length === supplied.length && timingSafeEqual(expected, supplied)) return true;
-    }
-    throw new UnauthorizedException();
-  }
 }
 
 @Controller('products')
