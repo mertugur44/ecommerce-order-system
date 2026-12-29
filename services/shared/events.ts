@@ -19,6 +19,8 @@ export type OrderEvent = z.infer<typeof orderEvent>;
 export type PaymentEvent = z.infer<typeof paymentEvent>;
 export type Event = OrderEvent | PaymentEvent;
 
+export class RejectedEvent extends Error {}
+
 export function event(type: Event['type'], orderId: string, amountKurus: number, correlationId: string) {
   return {
     eventId: randomUUID(), type, version: 1 as const, occurredAt: new Date().toISOString(),

@@ -11,6 +11,7 @@ type StoredOrder = {
   id: string;
   status: Status;
   request_hash: string;
+  cancellation_reason: string | null;
   total_kurus: string;
   created_at: Date;
 };
@@ -41,6 +42,7 @@ export class Orders {
     );
     return {
       id: order.id, status: order.status, createdAt: order.created_at,
+      cancellationReason: order.cancellation_reason,
       totalKurus: Number(order.total_kurus),
       items: rows.map(item => ({ ...item, priceKurus: Number(item.priceKurus) })),
     };
@@ -81,7 +83,7 @@ export class Orders {
         );
       }
       await enqueue(client, event('OrderCreated', id, total, correlationId));
-      return { id, status: initialStatus, createdAt: inserted.created_at, totalKurus: total, items };
+      return { id, status: initialStatus, cancellationReason: null, createdAt: inserted.created_at, totalKurus: total, items };
     });
   }
 
@@ -96,7 +98,8 @@ export class Orders {
   async list(page: number) {
     const limit = 20;
     const { rows } = await this.db.pool.query(
-      `SELECT id, status, email, total_kurus AS "totalKurus", created_at AS "createdAt"
+      `SELECT id, status, email, total_kurus AS "totalKurus", created_at AS "createdAt",
+              refund_requested AS "refundRequested", cancellation_reason AS "cancellationReason"
        FROM orders ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`, [limit, (page - 1) * limit],
     );
     return { page, limit, items: rows.map(row => ({ ...row, totalKurus: Number(row.totalKurus) })) };
@@ -105,7 +108,8 @@ export class Orders {
   async listByCustomer(customerId: string, page: number) {
     const limit = 20;
     const { rows } = await this.db.pool.query(
-      `SELECT id, status, email, total_kurus AS "totalKurus", created_at AS "createdAt", refund_requested AS "refundRequested"
+      `SELECT id, status, email, total_kurus AS "totalKurus", created_at AS "createdAt",
+              refund_requested AS "refundRequested", cancellation_reason AS "cancellationReason"
        FROM orders WHERE customer_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
       [customerId, limit, (page - 1) * limit],
     );

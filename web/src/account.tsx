@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, message, money, type Customer, type Order, type Page } from './model.js'
 import { Pages, useResource } from './shop.js'
-import { Receipt, states } from './track.js'
+import { useOrderRefresh, orderLabel, Receipt } from './track.js'
 import { EyeIcon, EyeOffIcon } from './icons.js'
 
 type AccountTab = 'profile' | 'orders' | 'password'
@@ -93,6 +93,7 @@ function PasswordChecklist({ password, confirm }: { password: string; confirm: s
 export function AccountPage({ customer, onAuthChange }: AccountProps) {
   const [tab, setTab] = useState<AccountTab>('profile')
   const [busyLogout, setBusyLogout] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
 
   if (customer === undefined) {
     return (
@@ -109,9 +110,12 @@ export function AccountPage({ customer, onAuthChange }: AccountProps) {
   async function logout() {
     if (busyLogout) return
     setBusyLogout(true)
+    setLogoutError('')
     try {
       await api('/auth/logout', 'POST')
       onAuthChange(null)
+    } catch {
+      setLogoutError('Çıkış doğrulanamadı. Lütfen tekrar deneyin.')
     } finally {
       setBusyLogout(false)
     }
@@ -128,6 +132,7 @@ export function AccountPage({ customer, onAuthChange }: AccountProps) {
             <button type="button" className="text-btn account-logout" disabled={busyLogout} onClick={logout}>
               Çıkış Yap
             </button>
+            {logoutError && <p role="alert" className="error">{logoutError}</p>}
           </div>
 
           <nav className="account-nav" aria-label="Hesap sekmeleri">
@@ -528,7 +533,7 @@ function CustomerOrders({ customerEmail }: { customerEmail: string }) {
                   {new Date(order.createdAt).toLocaleString('tr-TR')}
                   <small>{order.id}</small>
                 </span>
-                <span className="status-chip">{states[order.status]}</span>
+                <span className="status-chip">{orderLabel(order)}</span>
                 <strong className="entry-price">{money(order.totalKurus)}</strong>
               </button>
             ))}
@@ -546,13 +551,7 @@ function CustomerOrderDetail({ id, customerEmail, onBack }: { id: string; custom
   const [error, setError] = useState('')
   const { data: order, pending } = useResource<Order>('/account/orders/' + id, refresh)
 
-  useEffect(() => {
-    if (!order) return
-    if (order.status === 'ODEME_BEKLIYOR' || (order.status === 'ONAYLANDI' && order.refundRequested)) {
-      const timer = setTimeout(() => setRefresh(n => n + 1), 1200)
-      return () => clearTimeout(timer)
-    }
-  }, [order])
+  const reload = useOrderRefresh(order, setRefresh)
 
   async function settle(outcome: 'success' | 'failure') {
     if (!order || busy) return
@@ -560,7 +559,7 @@ function CustomerOrderDetail({ id, customerEmail, onBack }: { id: string; custom
     setError('')
     try {
       await api('/orders/' + order.id + '/settle', 'POST', { email: order.email || customerEmail, outcome })
-      setRefresh(n => n + 1)
+      reload()
     } catch (err) {
       setError(message(err))
     } finally {
@@ -573,7 +572,7 @@ function CustomerOrderDetail({ id, customerEmail, onBack }: { id: string; custom
       <h1 className="account-title">SİPARİŞ DETAYI</h1>
       <div className="actions account-detail-bar">
         <button type="button" className="btn-outline btn-sm" onClick={onBack}>Siparişlere dön</button>
-        <button type="button" className="btn-outline btn-sm" onClick={() => setRefresh(n => n + 1)}>Durumu yenile</button>
+        <button type="button" className="btn-outline btn-sm" onClick={reload}>Durumu yenile</button>
       </div>
       {error && <p role="alert" className="error">{error}</p>}
       {!order ? pending : (

@@ -129,7 +129,7 @@ class Auth {
       phone: phone.optional().default(''),
     }), body);
     const trace = correlation(res);
-    await this.customers.revokeTokenOnly(req, trace);
+    await this.customers.revokeTokenOnly(req, trace).catch(() => undefined);
     const result = await this.services.call<AuthPayload>('order', '/admin/customers/register', trace, {
       method: 'POST', body: input,
     });
@@ -149,7 +149,7 @@ class Auth {
     const result = await this.services.call<AuthPayload>('order', '/admin/customers/login', trace, {
       method: 'POST', body: input, passUnauthorized: true,
     });
-    await this.customers.revokeTokenOnly(req, trace);
+    await this.customers.revokeTokenOnly(req, trace).catch(() => undefined);
     this.customers.setCookie(req, res, result.token);
     return { customer: result.customer };
   }
@@ -233,6 +233,7 @@ async function payment(services: Services, orderId: string, trace: string) {
     return await services.call('payment', '/admin/payments/' + orderId, trace);
   } catch (error) {
     if (error instanceof HttpException && error.getStatus() === 404) return null;
+    if (error instanceof HttpException && error.getStatus() === 503) return undefined;
     throw error;
   }
 }

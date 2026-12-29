@@ -6,6 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { createApp } from '../src/app.js';
 import { Database } from '../src/database.js';
+import { Customers } from '../src/customers.js';
 import { Lifecycle } from '../src/lifecycle.js';
 import { seedStock } from '../src/seed.js';
 import { event, paymentEvent } from '../../shared/events.js';
@@ -385,6 +386,39 @@ test('customer auth uses scrypt hashes, persists sessions across restart, and re
   assert.equal((await adminCall('/admin/customers/sessions/verify', 'POST', { token: reg.data.token })).status, 401);
 });
 
+test('a login using a stale password snapshot cannot survive password rotation', { timeout: 10000 }, async t => {
+  const customers = app.get(Customers);
+  const pool = app.get(Database).pool;
+  const credentials = { email: randomUUID() + '@example.com', password: 'OldPassword#2026' };
+  const { customer, token } = await customers.register({ ...credentials, firstName: 'A', lastName: 'B', phone: '' });
+  const read = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const query = pool.query.bind(pool);
+  // Pause after the real SELECT, before the login can use its password snapshot.
+  t.mock.method(pool, 'query', async (sql: string, args: unknown[]) => {
+    const result = await query(sql, args);
+    if (sql.includes('FROM customers WHERE email')) {
+      read.resolve();
+      await resume.promise;
+    }
+    return result;
+  });
+  const login = customers.login(credentials);
+  try {
+    await read.promise;
+    await customers.changePassword(customer.id, {
+      currentPassword: credentials.password, newPassword: 'NewPassword#2026', keepToken: token,
+    });
+  } finally {
+    resume.resolve();
+  }
+  await assert.rejects(login, { name: 'UnauthorizedException' });
+  const { rows } = await pool.query('SELECT token_hash FROM customer_sessions WHERE customer_id = $1', [customer.id]);
+  assert.equal(rows.length, 1);
+  assert.equal((await customers.verifySession(token)).id, customer.id);
+  await customers.login({ ...credentials, password: 'NewPassword#2026' });
+});
+
 test('customer orders enforce strict ownership and never auto-link historical guest orders', async () => {
   await stock('ACCT', 3);
   const adminCall = async (path: string, method = 'GET', body?: unknown, key?: string) => {
@@ -436,7 +470,16 @@ test('customer orders enforce strict ownership and never auto-link historical gu
   assert.equal(aliceOrder.status, 201);
   assert.equal(bobOrder.status, 201);
 
+  const db = app.get(Database);
+  const failure = paymentEvent.parse(event('PaymentFailed', aliceOrder.data.id, aliceOrder.data.totalKurus, 'rejected'));
+  const lifecycle = app.get(Lifecycle);
+  await db.process(failure, lifecycle.apply.bind(lifecycle));
   const aliceList = await adminCall(`/admin/customers/${alice.data.customer.id}/orders`);
+  assert.equal(aliceList.data.items[0].cancellationReason, 'PAYMENT_FAILED');
+  const detail = await adminCall(`/admin/customers/${alice.data.customer.id}/orders/${aliceOrder.data.id}`);
+  assert.equal(detail.data.cancellationReason, 'PAYMENT_FAILED');
+  const adminList = await adminCall('/admin/orders');
+  assert.equal(adminList.data.items.find((o: { id: string }) => o.id === aliceOrder.data.id).cancellationReason, 'PAYMENT_FAILED');
   assert.deepEqual(aliceList.data.items.map((o: { id: string }) => o.id), [aliceOrder.data.id]);
   assert.equal((await adminCall(`/admin/customers/${alice.data.customer.id}/orders/${aliceOrder.data.id}`)).status, 200);
 

@@ -212,6 +212,9 @@ test('failed payment restores inventory once across duplicate and delayed events
   await paymentState(id, 'PENDING');
   await settle(id, 'failure');
   await state(id, 'IPTAL');
+  const path = '/admin/orders/' + id;
+  assert.equal((await request(orders, path)).cancellationReason, 'PAYMENT_FAILED');
+  assert.equal((await request(orders, path + '/lookup', { email: 'buyer@example.com' }, 201)).cancellationReason, 'PAYMENT_FAILED');
   await published(orderPool(), id, 'OrderCancelled');
   const failed = await published(paymentPool(), id, 'PaymentFailed');
   await send(paymentTopic, failed);
@@ -238,6 +241,7 @@ test('expiration and late settlement compensate without reconfirming or releasin
   const refunded = await published(paymentPool(), id, 'PaymentRefunded');
   await processed(orderPool(), refunded);
   await state(id, 'IPTAL');
+  assert.equal((await request(orders, '/admin/orders/' + id)).cancellationReason, 'PAYMENT_EXPIRED');
   assert.equal(await stock(), before);
 });
 
@@ -278,14 +282,58 @@ test('administrator refund releases stock only after payment refund confirmation
   await request(orders, '/admin/orders/' + id + '/refund', {}, 409);
   await settle(id, 'success');
   await state(id, 'ONAYLANDI');
-  await refund(id);
+  await request(orders, '/admin/orders/' + id + '/refund', {}, 401, false);
+  assert.equal(await stock(), before - 1);
+  await payments.close();
+  await Promise.all([refund(id), refund(id)]);
+  assert.equal(await stock(), before - 1);
+  await startPayment();
   await state(id, 'IADE_EDILDI');
+  await request(orders, '/admin/orders/' + id + '/refund', {}, 409);
+  await published(orderPool(), id, 'RefundRequested');
   await paymentState(id, 'REFUNDED');
   const refunded = await published(paymentPool(), id, 'PaymentRefunded');
   const duplicate = { ...refunded, eventId: randomUUID() };
   await send(paymentTopic, duplicate);
   await processed(orderPool(), duplicate);
   assert.equal(await stock(), before);
+});
+
+test('PaymentRefunded survives three PostgreSQL failures and releases stock exactly once', async () => {
+  const before = await stock();
+  const id = await buy();
+  await paymentState(id, 'PENDING');
+  await settle(id, 'success');
+  await state(id, 'ONAYLANDI');
+  const db = orderPool();
+  // Sequence increments survive rollback. Fail after the order update, before releasing stock.
+  await db.query(`
+    CREATE SEQUENCE refund_attempts;
+    CREATE FUNCTION fail_stock_update() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF nextval('refund_attempts') <= 3 THEN
+        RAISE EXCEPTION 'stock temporarily locked' USING ERRCODE = '55P03';
+      END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER fail_stock_update BEFORE UPDATE ON stock
+      FOR EACH ROW EXECUTE FUNCTION fail_stock_update();
+  `);
+  try {
+    await refund(id);
+    const refunded = await published(paymentPool(), id, 'PaymentRefunded');
+    await processed(db, refunded);
+    assert.equal((await db.query('SELECT last_value FROM refund_attempts')).rows[0].last_value, '4');
+    await state(id, 'IADE_EDILDI');
+    assert.equal(await stock(), before);
+    await send(paymentTopic, refunded);
+    const marker = { ...refunded, eventId: randomUUID() };
+    await send(paymentTopic, marker);
+    await processed(db, marker);
+    assert.equal(await stock(), before);
+  } finally {
+    await db.query('DROP TRIGGER fail_stock_update ON stock; DROP FUNCTION fail_stock_update(); DROP SEQUENCE refund_attempts');
+  }
 });
 
 test('cancellation before creation preserves the marker for late success', async () => {

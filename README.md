@@ -4,9 +4,24 @@ Uğur is a Turkish storefront built with React, TypeScript and Vite. A NestJS ba
 
 The order service owns SKU inventory, reservations and orders in PostgreSQL. It reads published products over HTTP and saves the agreed prices with each order. The payment service has a separate PostgreSQL database and a deterministic fake provider. Orders and payments communicate through Kafka. The project runs locally. Real payment gateways, cloud services and live deployment are out of scope.
 
+## Architecture
+
+```text
+Browser (React) ── HTTP ── NestJS BFF
+                            ├── Product ── MongoDB + local images
+                            ├── Order   ── PostgreSQL (orders, inventory, customers)
+                            └── Payment ── PostgreSQL (payments)
+
+Order ── HTTP price lookup ── Product
+Order ── order.events ──► Kafka ──► Payment
+Payment ── payment.events ──► Kafka ──► Order
+```
+
+Each service owns its data. The BFF aggregates reads and controls access. The order service reserves stock, captures the catalog price in integer kuruş and writes an outbox event in one transaction. The payment service simulates settlement. Both services use Kafka for state changes.
+
 ## Run locally
 
-Start Docker Desktop with Linux containers or use Docker Engine with Compose. Run these commands from the repository root. Use Node.js 24.6+ or 26 to generate separate database passwords, an administrator password and a service token. The command preserves existing values and appends missing settings. Run it before startup, including when upgrading an earlier checkout.
+Use Docker Desktop with Linux containers or Docker Engine with Compose 2.24.4 or newer, Node.js 24.6+ or 26, and npm. Run the commands from the repository root with port 4173 free. The first command generates missing local credentials and preserves existing values. Keep the original database passwords when reusing volumes.
 
 ```sh
 node -e "const fs=require('node:fs'), file='.env';const env=fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';for(const key of ['POSTGRES_PASSWORD','PAYMENT_DB_PASSWORD','ADMIN_TOKEN','ADMIN_PASSWORD'])if(!env.split(/\r?\n/).some(line=>line.startsWith(key+'=')))fs.appendFileSync(file,'\n'+key+'='+require('node:crypto').randomBytes(32).toString('hex')+'\n',{mode:0o600})"
@@ -24,13 +39,15 @@ Compose exposes only the BFF on loopback port 4173. The three service APIs are i
 
 ## Shop and administration
 
-Open [Uğur](http://127.0.0.1:4173). Run `npm run seed` and `npm run seed:stock` so catalog items and demo inventory are initialized without overwriting existing rows. On the first seeded shirt (`TEE-GRN-M` = 1, `TEE-GRN-L` = 0), Playwright verifies single-unit and sold-out boundary rules; all other seeded variants receive generous demo stock. Use a separate test database for automated scenarios.
+Open [Uğur](http://127.0.0.1:4173). The interface is in Turkish. For a quick demo, choose the green shirt in size M (one unit on a fresh install). Size L starts sold out. Save the order number for guest tracking.
 
-- **Katalog** supports search, category filters, color-aware product galleries and product pages. Select an available color, variant and quantity. The cart checks availability again before checkout. The order service owns the final price and reservation.
-- **Sepet** collects an email (pre-filled for signed-in customers) and submits an order with an idempotency key. The test payment screen polls until the payment record exists. Choose success or failure. No card data is accepted.
-- **Sipariş takibi** requires the order number and exact email. A mismatch returns 404. Guest checkout and guest tracking continue to work without an account.
-- **Hesabım** (`#hesap`) provides optional customer registration, login, logout, profile updates, password changes, and authenticated order history and details. New passwords and password changes enforce at least 12 characters with uppercase, lowercase, a digit, and a special character (with live feedback, confirmation, and show/hide controls on the client and strict validation on BFF and Order services); existing customer logins remain compatible. Customer passwords use `scrypt` hashing and persistent, revocable sessions stored in PostgreSQL (`doku_customer` HttpOnly, SameSite=Strict cookie, isolated from `doku_admin`). Historical guest orders are never automatically linked by email.
-- **Yönetim** supports editing, image upload, ordering and deletion, publication, stock adjustments, order details and refund requests. The BFF issues an eight-hour HttpOnly, SameSite=Strict session cookie (`doku_admin`). Logout or a BFF restart invalidates the session. The service Bearer token stays server-side.
+- **Catalog and cart** support search, category filters, color-specific images and stock limits. Enter an email and submit the order. The order service checks stock and price again at checkout.
+- **Test payment** offers success or rejection once the payment record is ready. No card details or real money are involved. The receipt refreshes while payment or a refund is being processed.
+- **Guest tracking** requires the order number and the exact checkout email. A mismatch returns 404.
+- **Customer accounts** at [Account](http://127.0.0.1:4173/#hesap) support registration, login, profile editing, password changes and order history. New passwords require 12–128 characters with uppercase, lowercase, a digit and a special character. Passwords use scrypt. The order service stores only hashes of seven-day session tokens. Logout revokes the session and a password change revokes other sessions. A shared email never grants ownership of past guest orders.
+- **Administration** at [Admin](http://127.0.0.1:4173/#yonetim) uses the local `ADMIN_PASSWORD`. Manage products, images, publication and inventory, or open a confirmed order and request a refund. The eight-hour admin session ends on logout or BFF restart. The service token stays server-side.
+
+The BFF uses separate HttpOnly, SameSite=Strict cookies for customers and administrators. It rate-limits authentication attempts and requires `X-Storefront: 1` on writes. Cross-site writes are rejected.
 
 ## Product API
 
@@ -100,7 +117,21 @@ The order, key, conditional stock decrements, item snapshots and `OrderCreated` 
 | `GET /api/admin/orders`, `GET /api/admin/orders/:id` | List orders or view details and payment state |
 | `POST /api/admin/orders/:id/refund` | Request a refund for a confirmed order |
 
-The payment result comes from the service and the order status follows the Kafka workflow. A missing payment record is represented by null while creation is pending. An admin refund is asynchronous.
+Customer logout returns 204 after the order service confirms revocation. If the service is unavailable, the BFF returns 503 and keeps the cookie so the customer can retry. The storefront clears the checkout lookup on logout or a change of identity.
+
+Order details combine the stored order and payment status. A null payment means the record is still being created. When the payment service is unavailable, the BFF omits the payment field and the receipt keeps the order visible. A refund request is asynchronous. For cancelled orders with a missing, pending or successful payment, tracking and both detail views retry up to five times with increasing delays. A failed or refunded payment stops polling. Use **Durumu yenile** to restart the checks.
+
+| Customer outcome | Stored order state | Inventory effect |
+| --- | --- | --- |
+| Awaiting payment | `ODEME_BEKLIYOR` | Reserved until settlement or cancellation |
+| Successful payment | `ONAYLANDI` | Reservation remains consumed |
+| Rejection | `IPTAL`, `PAYMENT_FAILED` | Released once |
+| Expiration | `IPTAL`, `PAYMENT_EXPIRED` | Released once |
+| Late success after cancellation | `IPTAL`, original reason retained | Payment compensated without a second release |
+| Refund in progress | `ONAYLANDI`, `refundRequested: true` | Held until confirmation |
+| Refund completed | `IADE_EDILDI` | Released once |
+
+The order service stores `cancellationReason` with the state change. Older cancellations without a recorded reason display a generic cancellation message.
 
 ## Events and recovery
 
@@ -108,9 +139,11 @@ Each message uses `orderId` as its Kafka key and includes `eventId`, `type`, `ve
 
 - `order.events` carries `OrderCreated`, `OrderCancelled` and `RefundRequested`. The payment service creates one record per order and retains a cancellation marker even if cancellation arrives first.
 - `payment.events` carries `PaymentSucceeded`, `PaymentFailed` and `PaymentRefunded`. A timely success confirms the order. Failure or expiry cancels it and restores stock once.
-- The order service checks the 15-minute deadline against the stored creation time every second and when processing a payment event. A late success triggers compensation. The order remains `IPTAL` and stock stays released. A normal refund restores stock when `PaymentRefunded` arrives and changes the status to `IADE_EDILDI`.
+- The payment deadline is 15 minutes after order creation. The order service checks it under a row lock when processing payment events. The expiry worker scans up to 50 overdue orders per pass and normally waits one second between passes. Stock becomes available when cancellation commits. An outage, lock wait or worker backlog can delay that release beyond the deadline. A late success triggers compensation and the order remains `IPTAL`. A normal refund restores stock when `PaymentRefunded` arrives and changes the status to `IADE_EDILDI`.
 
-Each service publishes its oldest pending outbox row and marks it published only after Kafka acknowledges the write. Restarting the service resumes pending rows. Delivery can repeat after a crash. Consumers record the event ID in `processed_events` in the same transaction as business changes, then commit the Kafka offset. After three failed attempts, the consumer writes the original value, reason and source position to `order.events.dlq` or `payment.events.dlq`. A failed dead-letter write leaves the offset uncommitted. Inspect dead letters before manually replaying corrected events.
+Each service publishes its oldest pending outbox row and marks it published only after Kafka acknowledges the write. Restarting the service resumes pending rows. Delivery can repeat after a crash. Consumers record the event ID in `processed_events` in the same transaction as business changes, then commit the Kafka offset.
+
+Invalid payloads, mismatched keys and permanent domain rejections go to `order.events.dlq` or `payment.events.dlq` with the original value, reason and source position. A failed dead-letter write leaves the offset uncommitted. Inspect dead letters before manually replaying corrected events. For database and other unexpected processing failures, the consumer retries up to three attempts, then reconnects from the committed offset after a delay. A persistent failure can delay later events until recovery, subject to Kafka retention.
 
 To exercise a payment outage, run `docker compose stop payment`, place orders and run `docker compose start payment`. Check each payment record before simulating settlement. Use `docker compose logs order payment` to follow correlation IDs. Health endpoints check database connectivity. The local Kafka deployment uses one broker with replication factor one. Existing Phase 2 orders have no historical creation events. Pending ones expire based on their original creation time.
 
@@ -123,10 +156,18 @@ npm ci --ignore-scripts
 npm run typecheck
 npm run lint
 npm run build
-npm test
+npm run test:unit
+npm run test:integration
+npm run test:browser
 ```
 
-The local suite passed 31 unit tests and 34 integration tests (65 total). With the seeded Compose stack (`npm run seed` and `npm run seed:stock`) and Chrome installed, run `npm run test:browser`. Six Playwright scenarios passed covering guest checkout, tracking and refund, payment rejection, mobile stock limits, administrative product management, customer account registration with strong password validation, persistent sessions, cross-customer isolation, and multi-color variant image switching with independent stock reservation and refund restoration. The tests create orders and draft products in the selected stack. With one unit available, 50 concurrent orders produced one reservation, 49 conflicts and zero oversold units. All three orders created during payment downtime reached confirmation after restart and simulated settlement. Tests cover replay, expiry during a row lock wait, delayed success, refunds, dead letters and the original catalog behavior. Compose verification used the real product service and both databases. A pending outbox record survived a forced order-process stop while Kafka was offline and was published after restart.
+The browser suite needs Google Chrome locally. It creates a new Compose project with a random loopback port, temporary credentials and memory-backed storage. It seeds the seven-product catalog and demo stock, runs one Playwright worker and stops the test stack in a finally block. Existing demo databases and the local environment file are independent of this run.
+
+The seven browser scenarios cover checkout, tracking, rejection, expiry, refunds, mobile stock limits, product administration, account isolation and color-specific inventory. The expiry scenario ages a single test order in the temporary database and lets the real worker cancel it.
+
+The service suites check authorization, CSRF, idempotency, rejection, expiration under lock contention, duplicate events, dead letters, outbox recovery and stock restoration. The concurrency test submits 50 purchases for one unit and expects one reservation and 49 conflicts. The outage test expects all three orders to complete after the payment service restarts.
+
+[GitHub Actions](.github/workflows/ci.yml) runs the same checks on pull requests and pushes to `main`. The Linux runner installs Playwright Chromium and its system dependencies. Use `npm test` for a combined local build and service test run.
 
 Run `npm run dev:web` for Vite development with the local BFF running. The development proxy forwards `/api` to port 4173. For standalone BFF execution, build first, configure `PRODUCT_URL`, `ORDER_URL`, `PAYMENT_URL`, `ADMIN_TOKEN` and `ADMIN_PASSWORD`, then run `npm run start:bff`.
 
@@ -134,4 +175,8 @@ For direct execution outside Docker, set `MONGODB_URI` to a reachable MongoDB in
 
 For standalone execution, configure separate PostgreSQL connection settings (`PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`) for each process and point `KAFKA_BROKERS` at a broker with the four topics above. Set `POSTGRES_PASSWORD` and `PRODUCT_URL` for the order service and `PAYMENT_DB_PASSWORD` for the payment service. Run `npm run build`, then `npm run start:order` and `npm run start:payment` in separate terminals.
 
-MongoDB writes and local file operations are separate. A process interruption during a write or deletion can leave unreferenced files. Public image access always checks the current product record. See [architecture decisions](docs/kararlar.md) for the design rationale.
+## Limitations
+
+This is a local demonstration with a single Kafka broker, a fake payment provider and process-local administrator sessions and rate limits. Email verification and password recovery are outside the scope. Use fictional customer data. MongoDB and the image directory are separate resources, so interrupted writes or deletions can leave unreferenced files. Public image access always checks the current product record.
+
+See [architecture decisions](docs/kararlar.md) for the design rationale.

@@ -154,7 +154,7 @@ export class CustomerSessions {
       '/admin/customers/sessions/revoke',
       trace,
       { method: 'POST', body: { token } },
-    ).catch(() => undefined);
+    );
   }
 
   async revoke(req: Request, res: Response, trace: string) {
