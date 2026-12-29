@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { adjustmentSchema, canTransition, orderSchema, Status, totalKurus } from '../src/domain.js';
+import { strongPasswordSchema } from '../../shared/validation.js';
 
 const item = { productId: '000000000000000000000001', sku: 'TEE-M', quantity: 2 };
 const email = 'buyer@example.com';
@@ -27,5 +28,21 @@ test('input rejects client prices, repeated SKUs and invalid quantities', () => 
   ]) assert.equal(orderSchema.safeParse({ email, items }).success, false);
   for (const delta of [0, 0.1, 2147483648, -2147483648]) {
     assert.equal(adjustmentSchema.safeParse({ delta }).success, false);
+  }
+});
+
+test('strongPasswordSchema requires 12+ chars with uppercase, lowercase, digit, and special character', () => {
+  for (const valid of ['UgurStore#2026', 'ŞifreGüçlü!99', 'Abcd1234!@#$']) {
+    assert.equal(strongPasswordSchema.safeParse(valid).success, true, valid);
+  }
+  for (const invalid of [
+    'Short#123',          // < 12 chars
+    'alllowercase#123',   // no uppercase
+    'ALLUPPERCASE#123',   // no lowercase
+    'NoDigitsHere!@#',    // no digit
+    'NoSpecialChars12',   // no special char
+    '            ',       // blank
+  ]) {
+    assert.equal(strongPasswordSchema.safeParse(invalid).success, false, invalid);
   }
 });

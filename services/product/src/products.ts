@@ -8,10 +8,17 @@ type StoredProduct = Product & {
   _id: ObjectId;
   status: 'draft' | 'published';
   images: string[];
+  colorImages?: Record<string, string>;
 };
 
-function present({ _id, images, ...product }: StoredProduct) {
+function present({ _id, images, colorImages, ...product }: StoredProduct) {
   const id = _id.toHexString();
+  const imageColor = new Map<string, string>();
+  if (colorImages) {
+    for (const [color, imageId] of Object.entries(colorImages)) {
+      imageColor.set(imageId, color);
+    }
+  }
   return {
     id,
     ...product,
@@ -19,6 +26,7 @@ function present({ _id, images, ...product }: StoredProduct) {
       id: imageId,
       url: `/products/${id}/images/${imageId}`,
       thumbnailUrl: `/products/${id}/images/${imageId}/thumbnail`,
+      ...(imageColor.get(imageId) ? { color: imageColor.get(imageId) } : {}),
     })),
   };
 }
@@ -127,8 +135,14 @@ export class Products {
   }
 
   async removeImage(_id: ObjectId, id: string) {
-    const result = await this.collection.updateOne({ _id, images: id }, { $pull: { images: id } });
-    if (!result.matchedCount) throw new NotFoundException();
+    const current = await this.collection.findOne({ _id, images: id });
+    if (!current) throw new NotFoundException();
+    const update: Record<string, unknown> = { $pull: { images: id } };
+    if (current.colorImages) {
+      const nextMap = Object.fromEntries(Object.entries(current.colorImages).filter(([, imgId]) => imgId !== id));
+      update.$set = { colorImages: nextMap };
+    }
+    await this.collection.updateOne({ _id, images: id }, update);
     await this.images.remove(id);
   }
 
@@ -139,14 +153,27 @@ export class Products {
     return this.images.read(id, thumbnail);
   }
 
-  async seed(_id: ObjectId, product: Product, buffer: Buffer) {
+  async seed(_id: ObjectId, product: Product, media: Buffer | { color?: string; buffer: Buffer }[]) {
     if (await this.collection.findOne({ _id })) return;
-    const id = await this.images.save(buffer, 'image/webp');
+    const entries = Array.isArray(media) ? media : [{ buffer: media }];
+    const savedIds: string[] = [];
+    const colorImages: Record<string, string> = {};
     try {
-      await this.collection.insertOne({ _id, ...product, status: 'published', images: [id] });
+      for (const entry of entries) {
+        const id = await this.images.save(entry.buffer, 'image/webp');
+        savedIds.push(id);
+        if (entry.color) colorImages[entry.color] = id;
+      }
+      await this.collection.insertOne({
+        _id,
+        ...product,
+        status: 'published',
+        images: savedIds,
+        ...(Object.keys(colorImages).length ? { colorImages } : {}),
+      });
     } catch (error) {
+      for (const id of savedIds) await this.images.remove(id).catch(() => undefined);
       if (error instanceof MongoServerError && error.code === 11000) {
-        await this.images.remove(id);
         if (await this.collection.findOne({ _id })) return;
       }
       handleWriteError(error);

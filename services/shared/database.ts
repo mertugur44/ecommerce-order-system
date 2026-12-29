@@ -7,7 +7,12 @@ export class ServiceDatabase {
   worker?: { close(): Promise<void> };
 
   constructor(password: string | undefined, private readonly schema: string) {
-    this.pool = new Pool({ password, connectionTimeoutMillis: 5000, statement_timeout: 5000 });
+    // Bind new connections to the same database even if another service starts in this process.
+    this.pool = new Pool({
+      host: process.env.PGHOST, port: Number(process.env.PGPORT || 5432),
+      user: process.env.PGUSER, database: process.env.PGDATABASE, password,
+      connectionTimeoutMillis: 5000, statement_timeout: 5000,
+    });
     this.pool.on('error', () => Logger.error('Idle database connection failed', 'PostgreSQL'));
   }
 

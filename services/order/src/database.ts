@@ -21,6 +21,23 @@ export class Database extends ServiceDatabase {
         END IF;
       END;
       $$;
+      CREATE TABLE IF NOT EXISTS customers (
+        id uuid PRIMARY KEY,
+        email text NOT NULL UNIQUE,
+        password_hash text NOT NULL,
+        first_name text NOT NULL,
+        last_name text NOT NULL,
+        phone text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS customer_sessions (
+        token_hash text PRIMARY KEY,
+        customer_id uuid NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+        expires_at timestamptz NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS customer_sessions_customer ON customer_sessions (customer_id);
       CREATE TABLE IF NOT EXISTS orders (
         id uuid PRIMARY KEY,
         idempotency_key text NOT NULL UNIQUE,
@@ -32,7 +49,9 @@ export class Database extends ServiceDatabase {
         created_at timestamptz NOT NULL DEFAULT now()
       );
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_requested boolean NOT NULL DEFAULT false;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_id uuid REFERENCES customers(id);
       CREATE INDEX IF NOT EXISTS pending_orders ON orders (created_at) WHERE status = 'ODEME_BEKLIYOR';
+      CREATE INDEX IF NOT EXISTS orders_customer ON orders (customer_id, created_at DESC, id DESC) WHERE customer_id IS NOT NULL;
       CREATE TABLE IF NOT EXISTS order_items (
         order_id uuid REFERENCES orders(id),
         sku text REFERENCES stock(sku),

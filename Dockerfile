@@ -4,6 +4,7 @@ COPY package*.json ./
 RUN npm ci --ignore-scripts
 COPY tsconfig.json ./
 COPY services services
+COPY web web
 RUN npm run build
 
 FROM node:24-bookworm-slim

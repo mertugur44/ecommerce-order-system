@@ -158,6 +158,14 @@ test('committed outbox survives order restart and payment downtime', async t => 
   assert.equal(created.correlationId, 'phase-three-test');
   await startPayment();
   await paymentState(first, 'PENDING');
+  const connection = await orderPool().connect();
+  try {
+    const { rows } = await orderPool().query('SELECT current_database() AS db, inet_server_port() AS port');
+    assert.equal(rows[0].db, orderDb.getDatabase());
+    assert.equal(rows[0].port, 5432);
+  } finally {
+    connection.release();
+  }
   await payments.close();
   const ids = await Promise.all([buy(), buy(), buy()]);
   for (const id of ids) await published(orderPool(), id, 'OrderCreated');
