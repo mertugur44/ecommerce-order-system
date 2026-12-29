@@ -19,6 +19,7 @@ const trace = 'bff-test';
 let app: INestApplication;
 let base: string;
 let offline = false;
+let revokeOffline = false;
 const calls: string[] = [];
 const upstream = createServer(async (req, res) => {
   calls.push(req.url!);
@@ -59,6 +60,7 @@ const upstream = createServer(async (req, res) => {
     if (!activeTokens.has(parsed?.token)) res.writeHead(401).end();
     else res.end(JSON.stringify(customerProfile));
   } else if (req.url === '/admin/customers/sessions/revoke') {
+    if (revokeOffline) return res.writeHead(503).end();
     activeTokens.delete(parsed?.token);
     res.writeHead(204).end();
   } else if (req.url === '/admin/orders/' + orderId + '/lookup') {
@@ -199,9 +201,18 @@ test('customer auth isolates cookies from admin, enforces CSRF, ownership, secur
   // Cross-site write rejected with 403
   assert.equal((await request('/auth/logout', {}, { cookie: custCookie, 'sec-fetch-site': 'cross-site' })).status, 403);
 
-  // Logout revokes cookie
-  assert.equal((await request('/auth/logout', {}, { cookie: custCookie })).status, 204);
+  revokeOffline = true;
+  const failed = await request('/auth/logout', {}, { cookie: custCookie });
+  revokeOffline = false;
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get('set-cookie'), null);
+  assert.equal((await request('/account/me', undefined, { cookie: custCookie })).status, 200);
+
+  const logout = await request('/auth/logout', {}, { cookie: custCookie });
+  assert.equal(logout.status, 204);
+  assert.match(logout.headers.get('set-cookie')!, /^doku_customer=;/);
   assert.equal((await request('/account/me', undefined, { cookie: custCookie })).status, 401);
+  assert.equal((await request('/auth/logout', {}, { cookie: custCookie })).status, 204);
 
   // Rate limiting triggers 429 after 10 login attempts in a minute
   let lastStatus = 0;

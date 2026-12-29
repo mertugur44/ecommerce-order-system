@@ -1,10 +1,10 @@
-import { Logger } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { Consumer, Message, Producer, stringDeserializers, stringSerializers } from '@platformatic/kafka';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PoolClient } from 'pg';
 import { z } from 'zod';
 import { ServiceDatabase } from './database.js';
-import { Event } from './events.js';
+import { Event, RejectedEvent } from './events.js';
 
 type Handler<T extends Event> = (client: PoolClient, message: T) => Promise<void>;
 
@@ -101,7 +101,7 @@ export class KafkaWorker<T extends Event> {
           await message.commit();
         }
       } catch (error) {
-        if (!this.stopping) this.logger.error(error);
+        if (!this.stopping) this.logger.error(error instanceof Error ? error.message : 'Consumer failed');
       } finally {
         if (!this.stopping) await consumer.close(true).catch(error => this.logger.error(error));
       }
@@ -112,19 +112,27 @@ export class KafkaWorker<T extends Event> {
   private async deliver(message: Message<string, string, string, string>) {
     const { topic, partition, offset, key, value } = message;
     const source = { topic, partition, offset: String(offset) };
-    let reason = '';
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        const parsed = this.schema.parse(JSON.parse(value));
-        if (parsed.orderId !== key) throw new Error('Invalid order key');
-        await this.db.process(parsed, this.handle);
-        this.logger.log({ ...source, correlationId: parsed.correlationId, eventId: parsed.eventId, type: parsed.type });
-        return;
-      } catch (error) {
-        reason = error instanceof Error ? error.message : 'Event processing failed';
-        this.logger.warn({ ...source, attempt, reason });
-        if (attempt < 3) await delay(100 * attempt);
+    let reason: string;
+    try {
+      const parsed = this.schema.parse(JSON.parse(value));
+      if (parsed.orderId !== key) throw new RejectedEvent('Invalid order key');
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await this.db.process(parsed, this.handle);
+          this.logger.log({ ...source, correlationId: parsed.correlationId, eventId: parsed.eventId, type: parsed.type });
+          return;
+        } catch (error) {
+          if (error instanceof RejectedEvent || error instanceof NotFoundException) throw error;
+          this.logger.warn({ ...source, attempt, correlationId: parsed.correlationId, eventId: parsed.eventId });
+          // Reconnect from the committed offset before processing any later message.
+          if (attempt === 3) throw new Error('Event processing failed, retrying from committed offset', { cause: error });
+          await delay(100 * attempt);
+        }
       }
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof z.ZodError) reason = 'Invalid event payload';
+      else if (error instanceof RejectedEvent || error instanceof NotFoundException) reason = error.message;
+      else throw error;
     }
     // Failure to publish here must prevent committing the source offset.
     await this.send(topic + '.dlq', key || String(offset), JSON.stringify({ ...source, reason, value }));

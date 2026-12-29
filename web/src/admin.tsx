@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, message, money, type Order, type Page, type Product, type Summary } from './model.js'
 import { Pages, useResource } from './shop.js'
 import { ProductEditor } from './ProductEditor.js'
-import { awaitingUpdate, orderLabel, Receipt } from './track.js'
+import { useOrderRefresh, orderLabel, Receipt } from './track.js'
 import { EmblemIcon } from './icons.js'
 
 export function Admin() {
@@ -240,18 +240,14 @@ function OrderDetails({ id, close }: { id: string; close: () => void }) {
   const [refresh, setRefresh] = useState(0)
   const { data, pending } = useResource<Order>('/admin/orders/' + id, refresh)
 
-  useEffect(() => {
-    if (!data || !awaitingUpdate(data)) return
-    const timer = setTimeout(() => setRefresh(n => n + 1), 1200)
-    return () => clearTimeout(timer)
-  }, [data])
+  const reload = useOrderRefresh(data, setRefresh)
 
   async function refund() {
     setBusy(true)
     setError('')
     try {
       await api('/admin/orders/' + id + '/refund', 'POST')
-      setRefresh(refresh + 1)
+      reload()
     } catch (err) {
       setError(message(err))
     } finally {
@@ -263,7 +259,7 @@ function OrderDetails({ id, close }: { id: string; close: () => void }) {
     <section className="admin-card">
       <div className="actions">
         <button type="button" className="btn-outline btn-sm" onClick={close}>Siparişlere dön</button>
-        <button type="button" className="btn-outline btn-sm" onClick={() => setRefresh(refresh + 1)}>Durumu yenile</button>
+        <button type="button" className="btn-outline btn-sm" onClick={reload}>Durumu yenile</button>
       </div>
       {data ? (
         <>

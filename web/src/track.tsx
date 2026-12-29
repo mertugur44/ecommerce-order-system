@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, message, money, type Order } from './model.js'
 
 export type Lookup = { email: string; orderId: string }
@@ -19,10 +19,29 @@ export function orderLabel(order: Order) {
   return states[order.status]
 }
 
-export function awaitingUpdate(order: Order) {
-  return order.status === 'ODEME_BEKLIYOR' ||
-    (order.status === 'ONAYLANDI' && order.refundRequested) ||
-    (order.status === 'IPTAL' && order.payment?.status === 'SUCCEEDED')
+export function useOrderRefresh(order: Order | undefined, setRevision: (update: (n: number) => number) => void) {
+  const attempts = useRef(0)
+  useEffect(() => {
+    if (!order) return
+    let delay = 1200
+    if (order.status === 'IPTAL') {
+      const status = order.payment?.status
+      if (status === 'FAILED' || status === 'REFUNDED' || attempts.current >= 5) return
+      delay = Math.min(1200 * 2 ** attempts.current, 12000)
+    } else if (order.status !== 'ODEME_BEKLIYOR' && !(order.status === 'ONAYLANDI' && order.refundRequested)) {
+      return
+    }
+    const timer = setTimeout(() => {
+      if (order.status === 'IPTAL') attempts.current++
+      setRevision(n => n + 1)
+    }, delay)
+    return () => clearTimeout(timer)
+  }, [order, setRevision])
+
+  return () => {
+    attempts.current = 0
+    setRevision(n => n + 1)
+  }
 }
 
 function receiptMessage(order: Order) {
@@ -103,27 +122,24 @@ export function Track({ initial }: { initial: Lookup | null }) {
   const [order, setOrder] = useState<Order>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [retry, refresh] = useState(0)
+  const [retry, setRetry] = useState(0)
+  const refresh = useOrderRefresh(order, setRetry)
 
   useEffect(() => {
     if (!lookup) return
     let active = true
-    let timer: ReturnType<typeof setTimeout>
     async function load() {
       try {
         const result = await api<Order>('/orders/track', 'POST', lookup)
         if (!active) return
         setOrder(result)
         setError('')
-        if (awaitingUpdate(result)) {
-          timer = setTimeout(load, 1200)
-        }
       } catch (err) {
         if (active) setError(message(err))
       }
     }
     void load()
-    return () => { active = false; clearTimeout(timer) }
+    return () => { active = false }
   }, [lookup, retry])
 
   async function settle(outcome: string) {
@@ -131,7 +147,7 @@ export function Track({ initial }: { initial: Lookup | null }) {
     setBusy(true)
     try {
       await api('/orders/' + lookup.orderId + '/settle', 'POST', { email: lookup.email, outcome })
-      refresh(retry + 1)
+      refresh()
     } catch (err) {
       setError(message(err))
     } finally {
@@ -145,6 +161,7 @@ export function Track({ initial }: { initial: Lookup | null }) {
     setOrder(undefined)
     setError('')
     setLookup({ orderId: String(data.get('id')).trim(), email: String(data.get('email')).trim() })
+    refresh()
   }
 
   return (
@@ -178,7 +195,7 @@ export function Track({ initial }: { initial: Lookup | null }) {
           {error && (
             <p role="alert" className="error-box">
               {error}{' '}
-              <button type="button" className="text-btn" onClick={() => refresh(retry + 1)}>Tekrar dene</button>
+              <button type="button" className="text-btn" onClick={refresh}>Tekrar dene</button>
             </p>
           )}
           {lookup && !order && !error && <p role="status" className="notice">Sipariş bilgileri alınıyor…</p>}
@@ -201,7 +218,7 @@ export function Track({ initial }: { initial: Lookup | null }) {
           {order && order.status !== 'ODEME_BEKLIYOR' && (
             <div className="actions">
               <a className="back-link" href="#katalog">Alışverişe dön →</a>
-              <button type="button" className="btn-outline" onClick={() => refresh(retry + 1)}>Durumu yenile</button>
+              <button type="button" className="btn-outline" onClick={refresh}>Durumu yenile</button>
             </div>
           )}
         </div>

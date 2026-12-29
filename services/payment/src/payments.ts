@@ -1,7 +1,7 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { PoolClient } from 'pg';
 import { enqueue } from '../../shared/database.js';
-import { event, OrderEvent } from '../../shared/events.js';
+import { event, OrderEvent, RejectedEvent } from '../../shared/events.js';
 import { PaymentDatabase } from './database.js';
 import { decidePayment, Outcome, PaymentProvider, PaymentStatus } from './provider.js';
 
@@ -45,14 +45,14 @@ export class Payments {
       );
     }
     const payment = await this.lock(client, orderId);
-    if (Number(payment.amount_kurus) !== data.amountKurus) throw new Error('Order amount mismatch');
+    if (Number(payment.amount_kurus) !== data.amountKurus) throw new RejectedEvent('Order amount mismatch');
     if (type === 'OrderCreated') return;
     const action = type === 'OrderCancelled' ? 'cancel' : 'refund';
     if (action === 'cancel') {
       await client.query('UPDATE payments SET cancelled = true WHERE order_id = $1', [orderId]);
     }
     const decision = decidePayment(payment.status, action);
-    if (decision === 'conflict') throw new ConflictException('Payment cannot be refunded');
+    if (decision === 'conflict') throw new RejectedEvent('Payment cannot be refunded');
     if (decision === 'refund') await this.refund(client, payment, correlationId);
   }
 

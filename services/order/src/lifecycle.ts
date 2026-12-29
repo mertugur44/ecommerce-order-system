@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PoolClient } from 'pg';
 import { enqueue } from '../../shared/database.js';
-import { event, PaymentEvent } from '../../shared/events.js';
+import { event, PaymentEvent, RejectedEvent } from '../../shared/events.js';
 import { Database } from './database.js';
 import { initialStatus, Status } from './domain.js';
 
@@ -75,7 +75,7 @@ export class Lifecycle {
 
   async apply(client: PoolClient, message: PaymentEvent) {
     const order = await this.lock(client, message.orderId);
-    if (Number(order.total_kurus) !== message.data.amountKurus) throw new Error('Payment amount mismatch');
+    if (Number(order.total_kurus) !== message.data.amountKurus) throw new RejectedEvent('Payment amount mismatch');
     if (order.status === initialStatus && order.expired) await this.release(client, order, 'PAYMENT_EXPIRED');
 
     switch (message.type) {
@@ -93,7 +93,7 @@ export class Lifecycle {
         if (order.status === 'ONAYLANDI' && order.refund_requested) {
           await this.release(client, order, 'IADE_EDILDI');
         } else if (order.status === initialStatus || order.status === 'ONAYLANDI') {
-          throw new Error('Unexpected refund');
+          throw new RejectedEvent('Unexpected refund');
         }
         break;
     }

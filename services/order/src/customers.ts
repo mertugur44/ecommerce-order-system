@@ -109,14 +109,22 @@ function present(row: Omit<CustomerRow, 'password_hash'>): CustomerProfile {
 export class Customers {
   constructor(private readonly db: Database) {}
 
-  private async issueSession(customerId: string) {
+  private async issueSession(customerId: string, passwordHash: string) {
     const token = randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-    await this.db.pool.query('DELETE FROM customer_sessions WHERE expires_at <= now()');
-    await this.db.pool.query(
-      'INSERT INTO customer_sessions (token_hash, customer_id, expires_at) VALUES ($1, $2, $3)',
-      [hashToken(token), customerId, expiresAt],
-    );
+    await this.db.transaction(async client => {
+      // Recheck after scrypt and serialize insertion with password rotation.
+      const current = await client.query(
+        'SELECT id FROM customers WHERE id = $1 AND password_hash = $2 FOR UPDATE',
+        [customerId, passwordHash],
+      );
+      if (!current.rowCount) throw new UnauthorizedException('Invalid credentials');
+      await client.query('DELETE FROM customer_sessions WHERE expires_at <= now()');
+      await client.query(
+        'INSERT INTO customer_sessions (token_hash, customer_id, expires_at) VALUES ($1, $2, $3)',
+        [hashToken(token), customerId, expiresAt],
+      );
+    });
     return { token, expiresAt };
   }
 
@@ -131,7 +139,7 @@ export class Customers {
         [id, input.email, passwordHash, input.firstName, input.lastName, input.phone],
       );
       if (!row) throw new Error('Failed to create customer');
-      const session = await this.issueSession(row.id);
+      const session = await this.issueSession(row.id, passwordHash);
       return { customer: present(row), token: session.token, expiresAt: session.expiresAt };
     } catch (error) {
       if ((error as { code?: string }).code === '23505') {
@@ -153,7 +161,7 @@ export class Customers {
     }
     const ok = await verifyPassword(input.password, row.password_hash);
     if (!ok) throw new UnauthorizedException('Invalid credentials');
-    const session = await this.issueSession(row.id);
+    const session = await this.issueSession(row.id, row.password_hash);
     return { customer: present(row), token: session.token, expiresAt: session.expiresAt };
   }
 
@@ -195,10 +203,11 @@ export class Customers {
     if (!ok) throw new UnauthorizedException('Current password is incorrect');
     const nextHash = await hashPassword(input.newPassword);
     await this.db.transaction(async client => {
-      await client.query(
-        'UPDATE customers SET password_hash = $2, updated_at = now() WHERE id = $1',
-        [customerId, nextHash],
+      const updated = await client.query(
+        'UPDATE customers SET password_hash = $2, updated_at = now() WHERE id = $1 AND password_hash = $3',
+        [customerId, nextHash, row.password_hash],
       );
+      if (!updated.rowCount) throw new UnauthorizedException('Current password is incorrect');
       if (input.keepToken) {
         await client.query(
           'DELETE FROM customer_sessions WHERE customer_id = $1 AND token_hash <> $2',

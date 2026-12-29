@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AccountPage } from './account.js'
 import { StoreFooter, StoreHeader } from './Chrome.js'
@@ -13,6 +13,7 @@ function App() {
   const [cart, update] = useState<Line[]>([])
   const [lookup, setLookup] = useState<Lookup | null>(null)
   const [customer, setCustomer] = useState<Customer | null | undefined>(undefined)
+  const customerId = useRef<string | undefined>(undefined)
   const [catalogCategory, setCatalogCategory] = useState<Category | ''>('')
   const [catalogQuery, setCatalogQuery] = useState('')
   const [scrollCommand, setScrollCommand] = useState<{ target: 'top' | 'catalog'; tick: number } | null>(null)
@@ -23,11 +24,19 @@ function App() {
   const isHome = route === 'katalog'
   const isAdmin = route === 'yonetim'
 
+  function changeCustomer(next: Customer | null) {
+    if (customerId.current !== next?.id) {
+      customerId.current = next?.id
+      setLookup(null)
+    }
+    setCustomer(next)
+  }
+
   useEffect(() => {
     let active = true
     api<{ customer: Customer | null }>('/auth/session')
-      .then(res => { if (active) setCustomer(res.customer) })
-      .catch(() => { if (active) setCustomer(null) })
+      .then(res => { if (active) changeCustomer(res.customer) })
+      .catch(() => { if (active) changeCustomer(null) })
     return () => { active = false }
   }, [])
 
@@ -96,15 +105,23 @@ function App() {
             update={update}
             customerEmail={customer?.email}
             checkout={(email, orderId) => {
+              // A checkout can finish after navigation and logout.
+              if (customer?.id !== customerId.current) return
               setLookup({ email, orderId })
               update([])
               location.hash = 'odeme'
             }}
           />
         ) : route === 'hesap' ? (
-          <AccountPage customer={customer} onAuthChange={setCustomer} />
+          <AccountPage
+            key={customer?.id}
+            customer={customer}
+            onAuthChange={next => {
+              if (customer?.id === customerId.current) changeCustomer(next)
+            }}
+          />
         ) : route === 'takip' || route === 'odeme' ? (
-          <Track initial={route === 'odeme' ? lookup : null} />
+          <Track key={customer?.id} initial={route === 'odeme' ? lookup : null} />
         ) : (
           <Catalog
             category={catalogCategory}

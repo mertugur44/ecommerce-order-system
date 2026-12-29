@@ -117,11 +117,13 @@ The order, key, conditional stock decrements, item snapshots and `OrderCreated` 
 | `GET /api/admin/orders`, `GET /api/admin/orders/:id` | List orders or view details and payment state |
 | `POST /api/admin/orders/:id/refund` | Request a refund for a confirmed order |
 
-Order details combine the stored order and payment status. A null payment means the record is still being created. When the payment service is unavailable, the BFF omits the payment field and the receipt keeps the order visible. A refund request is asynchronous.
+Customer logout returns 204 after the order service confirms revocation. If the service is unavailable, the BFF returns 503 and keeps the cookie so the customer can retry. The storefront clears the checkout lookup on logout or a change of identity.
+
+Order details combine the stored order and payment status. A null payment means the record is still being created. When the payment service is unavailable, the BFF omits the payment field and the receipt keeps the order visible. A refund request is asynchronous. For cancelled orders with a missing, pending or successful payment, tracking and both detail views retry up to five times with increasing delays. A failed or refunded payment stops polling. Use **Durumu yenile** to restart the checks.
 
 | Customer outcome | Stored order state | Inventory effect |
 | --- | --- | --- |
-| Awaiting payment | `ODEME_BEKLIYOR` | Reserved for up to 15 minutes |
+| Awaiting payment | `ODEME_BEKLIYOR` | Reserved until settlement or cancellation |
 | Successful payment | `ONAYLANDI` | Reservation remains consumed |
 | Rejection | `IPTAL`, `PAYMENT_FAILED` | Released once |
 | Expiration | `IPTAL`, `PAYMENT_EXPIRED` | Released once |
@@ -137,9 +139,11 @@ Each message uses `orderId` as its Kafka key and includes `eventId`, `type`, `ve
 
 - `order.events` carries `OrderCreated`, `OrderCancelled` and `RefundRequested`. The payment service creates one record per order and retains a cancellation marker even if cancellation arrives first.
 - `payment.events` carries `PaymentSucceeded`, `PaymentFailed` and `PaymentRefunded`. A timely success confirms the order. Failure or expiry cancels it and restores stock once.
-- The order service checks the 15-minute deadline against the stored creation time every second and when processing a payment event. A late success triggers compensation. The order remains `IPTAL` and stock stays released. A normal refund restores stock when `PaymentRefunded` arrives and changes the status to `IADE_EDILDI`.
+- The payment deadline is 15 minutes after order creation. The order service checks it under a row lock when processing payment events. The expiry worker scans up to 50 overdue orders per pass and normally waits one second between passes. Stock becomes available when cancellation commits. An outage, lock wait or worker backlog can delay that release beyond the deadline. A late success triggers compensation and the order remains `IPTAL`. A normal refund restores stock when `PaymentRefunded` arrives and changes the status to `IADE_EDILDI`.
 
-Each service publishes its oldest pending outbox row and marks it published only after Kafka acknowledges the write. Restarting the service resumes pending rows. Delivery can repeat after a crash. Consumers record the event ID in `processed_events` in the same transaction as business changes, then commit the Kafka offset. After three failed attempts, the consumer writes the original value, reason and source position to `order.events.dlq` or `payment.events.dlq`. A failed dead-letter write leaves the offset uncommitted. Inspect dead letters before manually replaying corrected events.
+Each service publishes its oldest pending outbox row and marks it published only after Kafka acknowledges the write. Restarting the service resumes pending rows. Delivery can repeat after a crash. Consumers record the event ID in `processed_events` in the same transaction as business changes, then commit the Kafka offset.
+
+Invalid payloads, mismatched keys and permanent domain rejections go to `order.events.dlq` or `payment.events.dlq` with the original value, reason and source position. A failed dead-letter write leaves the offset uncommitted. Inspect dead letters before manually replaying corrected events. For database and other unexpected processing failures, the consumer retries up to three attempts, then reconnects from the committed offset after a delay. A persistent failure can delay later events until recovery, subject to Kafka retention.
 
 To exercise a payment outage, run `docker compose stop payment`, place orders and run `docker compose start payment`. Check each payment record before simulating settlement. Use `docker compose logs order payment` to follow correlation IDs. Health endpoints check database connectivity. The local Kafka deployment uses one broker with replication factor one. Existing Phase 2 orders have no historical creation events. Pending ones expire based on their original creation time.
 
