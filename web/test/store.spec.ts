@@ -1,0 +1,234 @@
+import { expect, test, type Page } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
+import { loadEnvFile } from 'node:process'
+
+loadEnvFile()
+test.use({ channel: 'chrome' })
+const base = 'http://127.0.0.1:4173'
+const password = process.env.ADMIN_PASSWORD!
+const email = 'buyer@example.com'
+const click = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click()
+
+async function login(page: Page) {
+  await page.goto(base + '/#yonetim')
+  await page.getByLabel('Parola').fill(password)
+  await click(page, 'Giriş yap')
+  await expect(page.getByText('Çıkış yap')).toBeVisible()
+}
+
+async function checkout(page: Page, outcome: 'success' | 'failure') {
+  await page.goto(base)
+  await page.getByRole('link', { name: /Yeşil Pamuklu/ }).click()
+  await click(page, 'Yeşil · M')
+  await click(page, 'Sepete ekle')
+  await page.getByText('Sepeti görüntüle').click()
+  await page.getByLabel('E-posta').fill(email)
+  await click(page, 'Siparişi onayla')
+  const id = await page.locator('.code').innerText()
+  await click(page, outcome === 'success' ? 'Ödemeyi tamamla' : 'Ödemeyi reddet')
+  await expect(page.getByText(outcome === 'success' ? 'Sipariş onaylandı' : 'Sipariş iptal edildi')).toBeVisible()
+  return id
+}
+
+test('customer checkout, email verification, tracking and admin refund', async ({page}) => {
+  const id = await checkout(page, 'success')
+  await page.getByText('Sipariş takibi').click()
+  await page.getByLabel('Sipariş numarası').fill(id)
+  await page.getByLabel('E-posta').fill('other@example.com')
+  await click(page, 'Siparişi sorgula')
+  await expect(page.getByRole('alert')).toBeVisible()
+  await page.getByLabel('E-posta').fill(email)
+  await click(page, 'Siparişi sorgula')
+  await expect(page.getByText('Sipariş onaylandı')).toBeVisible()
+  await login(page)
+  await click(page, 'Siparişler')
+  await page.getByRole('button', {name: new RegExp(id)}).click()
+  await click(page, 'İade başlat')
+  await expect(page.getByRole('heading', {name:'İade edildi'})).toBeVisible()
+  await click(page, 'Çıkış yap')
+  await expect(page.getByLabel('Parola')).toBeVisible()
+})
+
+test('rejected payment releases stock', async ({page}) => {
+  await checkout(page, 'failure')
+  await page.getByText('Alışverişe dön').click()
+  await page.getByRole('link', {name:/Yeşil Pamuklu/}).click()
+  await expect(page.getByRole('button', {name:'Yeşil · M'})).toBeEnabled()
+})
+
+test('mobile filtering, one detail request, unavailable options and quantity limits', async ({page}) => {
+  await page.setViewportSize({width:390, height:844})
+  const detail: string[] = []
+  page.on('request', request => {
+    if (request.resourceType() === 'fetch' && request.url().includes('/api/products/')) detail.push(request.url())
+  })
+  await page.goto(base)
+  await click(page, 'Giyim')
+  await page.getByRole('searchbox').fill('Pamuklu')
+  await expect(page.locator('.card')).toHaveCount(1)
+  await page.getByRole('link', {name:/Yeşil Pamuklu/}).click()
+  await expect(page.getByRole('button', {name:/Yeşil · L/})).toBeDisabled()
+  await click(page, 'Yeşil · M')
+  await expect(page.getByLabel('Adedi artır')).toBeDisabled()
+  await click(page, 'Sepete ekle')
+  await expect(page.getByRole('button', {name:'Sepete ekle'})).toBeDisabled()
+  expect(detail).toHaveLength(1)
+  await page.getByText('Sepeti görüntüle').click()
+  await expect(page.getByLabel('Adedi artır')).toBeDisabled()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('admin creates, edits, reorders images, adjusts stock and publishes', async ({page}) => {
+  const sku = 'NEW-' + randomUUID().slice(0, 8).toUpperCase()
+  await login(page)
+  await click(page, 'Yeni ürün')
+  await page.getByLabel('Ürün adı').fill(sku)
+  await page.getByLabel('Malzeme').fill('Pamuk')
+  await page.getByLabel('Açıklama').fill('Günlük kullanım')
+  await page.getByLabel('SKU').fill(sku)
+  await page.getByLabel('Fiyat (TL)').fill('129,99')
+  await page.getByLabel('Renk').fill('Yeşil')
+  await page.getByLabel('Beden').fill('L')
+  await click(page, 'Ürünü oluştur')
+  await expect(page.getByText('Ürün oluşturuldu.')).toBeVisible()
+  await page.getByLabel('Ürün adı').fill(sku + ' Tişört')
+  await click(page, 'Değişiklikleri kaydet')
+  await expect(page.getByText('Ürün güncellendi.')).toBeVisible()
+  for (const file of ['shirt', 'vase']) {
+    await page.locator('input[type=file]').setInputFiles('services/product/samples/' + file + '.webp')
+    await expect(page.getByText('Görsel yüklendi.')).toBeVisible()
+  }
+  await page.getByLabel('2. görseli öne taşı').click()
+  await expect(page.getByText('Görsel sırası güncellendi.')).toBeVisible()
+  await page.getByLabel('1. görseli sil').click()
+  await expect(page.getByText('Görsel silindi.')).toBeVisible()
+  await page.getByLabel('Stok değişimi').fill('2')
+  await click(page, 'Stoku güncelle')
+  await expect(page.getByText(sku + ' · 2 adet')).toBeVisible()
+  await click(page, 'Yayınla')
+  await expect(page.getByText('Ürün yayınlandı.')).toBeVisible()
+  await page.getByText('Katalog').click()
+  await page.getByRole('searchbox').fill(sku)
+  await expect(page.locator('.card').filter({hasText:sku})).toBeVisible()
+  await page.getByText('Yönetim').click()
+  await page.getByRole('button', {name:new RegExp(sku)}).click()
+  await click(page, 'Yayından kaldır')
+  await expect(page.getByText('Ürün yayından kaldırıldı.')).toBeVisible()
+})
+
+test('customer account registration, session persistence, order history, cross-user isolation, and logout', async ({ browser }) => {
+  const ctxA = await browser.newContext()
+  const pageA = await ctxA.newPage()
+  const emailA = `uye-a-${randomUUID().slice(0, 8)}@example.com`
+  const emailB = `uye-b-${randomUUID().slice(0, 8)}@example.com`
+
+  // Register customer A with password validation feedback + confirmation + show/hide toggle
+  await pageA.goto(base + '/#hesap')
+  await pageA.getByRole('tab', { name: 'Hesap Oluştur' }).click()
+  await pageA.getByLabel('Ad', { exact: true }).fill('Selin')
+  await pageA.getByLabel('Soyad', { exact: true }).fill('Arslan')
+  await pageA.getByLabel('E-posta').fill(emailA)
+  await pageA.getByLabel('Parola', { exact: true }).fill('short')
+  await pageA.getByLabel('Parola tekrarı', { exact: true }).fill('mismatch')
+  await click(pageA, 'Hesap oluştur')
+  await expect(pageA.getByRole('alert')).toContainText('gereksinim')
+
+  await pageA.getByLabel('Parola', { exact: true }).fill('UgurTest#2026!')
+  await pageA.getByRole('button', { name: 'Parola göster' }).click()
+  await expect(pageA.getByLabel('Parola', { exact: true })).toHaveAttribute('type', 'text')
+  await pageA.getByLabel('Parola tekrarı', { exact: true }).fill('UgurTest#2026?')
+  await click(pageA, 'Hesap oluştur')
+  await expect(pageA.getByRole('alert')).toContainText('eşleşmiyor')
+
+  await pageA.getByLabel('Parola tekrarı', { exact: true }).fill('UgurTest#2026!')
+  await click(pageA, 'Hesap oluştur')
+  await expect(pageA.getByRole('heading', { name: 'ÜYELİK BİLGİLERİM' })).toBeVisible()
+
+  // Update profile and verify persistence across reload
+  await pageA.getByLabel('Telefon Numarası').fill('+90 555 234 56 78')
+  await click(pageA, 'Kaydet')
+  await expect(pageA.getByText('Bilgileriniz güncellendi.')).toBeVisible()
+  await pageA.reload()
+  await expect(pageA.getByLabel('Telefon Numarası')).toHaveValue('+90 555 234 56 78')
+
+  // Customer A places an order, settles as failure so stock is released for future runs, and inspects it in SİPARİŞLERİM
+  await pageA.goto(base)
+  await pageA.getByRole('link', { name: /Yeşil Pamuklu/ }).click()
+  await click(pageA, 'Yeşil · M')
+  await click(pageA, 'Sepete ekle')
+  await pageA.getByText('Sepeti görüntüle').click()
+  await expect(pageA.getByLabel('E-posta')).toHaveValue(emailA)
+  await click(pageA, 'Siparişi onayla')
+  const orderIdA = await pageA.locator('.code').innerText()
+  await click(pageA, 'Ödemeyi reddet')
+  await expect(pageA.getByText('Sipariş iptal edildi')).toBeVisible()
+
+  await pageA.goto(base + '/#hesap')
+  await click(pageA, 'SİPARİŞLERİM')
+  await pageA.getByRole('button', { name: new RegExp(orderIdA) }).click()
+  await expect(pageA.getByRole('heading', { name: 'SİPARİŞ DETAYI' })).toBeVisible()
+  await expect(pageA.locator('.code')).toHaveText(orderIdA)
+
+  // Separate customer B registers and cannot access customer A's order
+  const ctxB = await browser.newContext()
+  const pageB = await ctxB.newPage()
+  await pageB.goto(base + '/#hesap')
+  await pageB.getByRole('tab', { name: 'Hesap Oluştur' }).click()
+  await pageB.getByLabel('Ad', { exact: true }).fill('Kerem')
+  await pageB.getByLabel('Soyad', { exact: true }).fill('Yılmaz')
+  await pageB.getByLabel('E-posta').fill(emailB)
+  await pageB.getByLabel('Parola', { exact: true }).fill('UgurTest#2027!')
+  await pageB.getByLabel('Parola tekrarı', { exact: true }).fill('UgurTest#2027!')
+  await click(pageB, 'Hesap oluştur')
+  await expect(pageB.getByRole('heading', { name: 'ÜYELİK BİLGİLERİM' })).toBeVisible()
+  const crossStatus = await pageB.evaluate(async id => (await fetch('/api/account/orders/' + id)).status, orderIdA)
+  expect(crossStatus).toBe(404)
+
+  // Customer A logs out and can no longer access /api/account/me
+  await click(pageA, 'Çıkış Yap')
+  await expect(pageA.getByRole('tab', { name: 'Giriş Yap' })).toBeVisible()
+  const afterLogout = await pageA.evaluate(async () => (await fetch('/api/account/me')).status)
+  expect(afterLogout).toBe(401)
+
+  await ctxA.close()
+  await ctxB.close()
+})
+
+test('multi-color variant switches displayed photo and orders reserve independent variant stock', async ({ page }) => {
+  await page.goto(base + '/#urun/000000000000000000000005')
+  const mainImg = page.locator('.photo--detail img')
+  await expect(mainImg).toBeVisible()
+  const oliveSrc = await mainImg.getAttribute('src')
+  await click(page, 'Lacivert')
+  await expect(mainImg).not.toHaveAttribute('src', oliveSrc!)
+
+  await click(page, 'Lacivert · M')
+  const stockBefore = await page.locator('.stock-note').innerText()
+  await click(page, 'Sepete ekle')
+  await page.getByText('Sepeti görüntüle').click()
+  await page.getByLabel('E-posta').fill(email)
+  await click(page, 'Siparişi onayla')
+  const coatOrderId = await page.locator('.code').innerText()
+  await click(page, 'Ödemeyi tamamla')
+  await expect(page.getByText('Sipariş onaylandı')).toBeVisible()
+
+  // Verify stock decremented for Lacivert · M while Zeytin · M remains unaffected
+  await page.goto(base + '/#urun/000000000000000000000005')
+  await click(page, 'Lacivert')
+  await click(page, 'Lacivert · M')
+  await expect(page.locator('.stock-note')).not.toHaveText(stockBefore)
+  await click(page, 'Zeytin')
+  await click(page, 'Zeytin · M')
+  await expect(page.locator('.stock-note')).toContainText('Stokta')
+
+  // Refund via admin and verify Lacivert · M stock is restored
+  await login(page)
+  await click(page, 'Siparişler')
+  await page.getByRole('button', { name: new RegExp(coatOrderId) }).click()
+  await click(page, 'İade başlat')
+  await expect(page.getByRole('heading', { name: 'İade edildi' })).toBeVisible()
+  await page.goto(base + '/#urun/000000000000000000000005')
+  await click(page, 'Lacivert')
+  await click(page, 'Lacivert · M')
+  await expect(page.locator('.stock-note')).toHaveText(stockBefore)
+})

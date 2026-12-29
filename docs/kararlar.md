@@ -43,8 +43,26 @@ Yerelde Apache Kafka tek düğümde çalışır. TypeScript istemcisi olarak yer
 
 Süre kontrolü satır kilidi alındıktan sonra yapılır. PostgreSQL, aynı sorguda kilit beklerken daha önce hesaplanan süreyi kullanabilir. Kilitli satır önce ayrı bir ara sonuçta alınır. Böylece bekleme sırasında 15 dakikayı aşan ödeme iptal ve iade akışına girer.
 
-## 5. aşama için dış ödeme sağlayıcısı riski
+## Kapsam dışı dış ödeme sağlayıcısının işlem riski
 
 Sahte sağlayıcının işlem içinde çağrılması yerel testlerde güvenlidir. Gerçek sağlayıcı tahsilatı veya iadeyi tamamladıktan sonra ağ yanıtı kaybolabilir ya da PostgreSQL işlemi geri alınabilir. Veritabanı geri alması dış işlemi geri almaz. Aynı çağrıyı yeniden göndermek ikinci bir tahsilat veya iade yaratabilir. Ağ beklerken satır kilidini tutmak da diğer işlemleri geciktirir.
 
 Gerçek entegrasyon öncesinde tahsilat ve iade için ayrı, kalıcı işlem kimlikleriyle niyet kaydı oluşturulmalı. Sağlayıcı çağrısı veritabanı işlemi dışında yapılmalı. Sağlayıcının desteklediği tekrar önleme mekanizması doğrulanmalı ve varsa aynı işlem anahtarı kullanılmalı. Belirsiz sonuçta yeniden denemeden önce sağlayıcıdan işlem durumu sorgulanmalı. Sonuç doğrulanamıyorsa işlem mutabakat için bekletilmeli. Doğrulanmış sonuç ve ilgili outbox olayı tek yerel işlemde kaydedilmeli. Sağlayıcı başarısından hemen sonra süreç kesintisi ve yanıt kaybı ayrı kabul testleri olmalı.
+
+## 4. aşama · BFF ve vitrin
+
+| Karar | Gerekçe | Düşünülen alternatif |
+| --- | --- | --- |
+| Vite çıktısını NestJS BFF üzerinden aynı kökende sunmak | Tarayıcı tek adrese bağlanır. İç servis portları ve servis anahtarı tarayıcıya açılmaz. | Ayrı web sunucusu ek yönlendirme ve köken ayarı gerektirirdi. |
+| Ürün detayına toplu stok sorgusu eklemek | Tek yanıtta her SKU için stok gelir. Kesintide bilinmeyen stok null, gerçekten boş stok sıfırdır. | SKU başına ayrı istek, varyant sayısıyla birlikte çağrı sayısını artırırdı. |
+| Sipariş ve e-posta eşleşmesini Sipariş servisinde kontrol etmek | Takip ve sahte ödeme yalnız doğrulanan sipariş için çalışır. BFF bu kontrolün ardından ödeme durumunu birleştirir. | E-postayı URL'de göndermek günlüklerde ve geçmişte kişisel veri bırakabilirdi. |
+| Ayrı yönetici parolası ve sekiz saatlik sunucu oturumu | HttpOnly çerezi tarayıcı kodundan okunamaz. Çıkışta oturum iptal edilir. | Servis anahtarının tarayıcıda tutulması doğrudan yönetim yetkisi verirdi. |
+| Sepeti tarayıcı belleğinde tutmak ve stok bilgisini yeniden okumak | Fiyat ve son stok kontrolü Sipariş servisindedir. Hem misafir hem oturumlu müşteri için aynı doğrulama yolu çalışır. | Kalıcı tarayıcı deposu paylaşılan cihazlarda eski sepet verisi bırakırdı. |
+| Müşteri hesaplarını ve kalıcı oturumları Sipariş servisinin PostgreSQL veritabanında tutmak | Yeni servis ve ek bağımlılık açmadan `orders.customer_id` yabancı anahtarıyla sıkı sipariş sahipliği sağlanır. Parolalar `scrypt`, oturum anahtarları SHA-256 özetiyle saklanır. | Ayrı kimlik servisi kurmak bu ölçekte operasyon yükünü ve servisler arası ek ağ çağrılarını artırırdı. |
+| Müşteri (`doku_customer`) ve yönetici (`doku_admin`) çerezlerini ayırmak | İki rol arasında yetki karışıklığı engellenir. Müşteri çerezi yeniden başlatmada korunur ve çıkışta veritabanından iptal edilir. | Tek çerez veya rol alanı kullanmak yol kapsamı ve oturum ayrımını zayıflatırdı. |
+| Geçmiş misafir siparişlerini e-posta eşleşmesiyle otomatik bağlamamak | Doğrulanmamış e-posta adresiyle hesap açan bir kişinin başka birine ait eski misafir siparişlerini görmesi engellenir. Eski misafir siparişleri yalnızca sipariş numarası ve e-posta ile sorgulanır. | Kayıt sırasında `email` üzerinden otomatik güncelleme hesap devralma riski oluştururdu. |
+| Kayıt ve parola değişikliğinde en az 12 karakterli karmaşık parola zorunluluğu | Hem tarayıcıda canlı geri bildirim hem BFF/Sipariş servisinde zorunlu doğrulama uygulanır; mevcut giriş akışı eski hesaplarla geriye dönük uyumlu kalır. | Yalnız istemci doğrulaması doğrudan API çağrılarıyla atlatılabilirdi. |
+| Tekrarlanabilir stok tohumlamasını `ON CONFLICT DO NOTHING` ile ayrı komut (`seed:stock`) yapmak | İlk kurulumda demo stoğu sağlanırken mevcut siparişler, müşteri kayıtları ve yönetici stok güncellemeleri asla ezilmez. | Stok kontrolünü gevşetmek veya veritabanını sıfırlamak tutarlılık garantilerini bozardı. |
+| Çok renkli ürünlerde `colorImages` eşlemesiyle renk bazlı görsel sunmak | Renk seçildiğinde ilgili WebP görseli anında gösterilir; mevcut yönetici yükleme ve sıralama sözleşmeleri bozulmaz. | Her renk için ayrı ürün belgesi açmak katalog listesini tekrarlarla şişirirdi. |
+
+Yönetici oturumları tek BFF sürecinde, müşteri oturumları ise PostgreSQL'de kalıcı olarak tutulur. Ödeme ekranı yalnız sahte sağlayıcıyla çalışır. Gerçek sağlayıcı entegrasyonunda yerel sonuç seçimi kaldırılmalıdır.

@@ -10,7 +10,7 @@ import sharp from 'sharp';
 import { createApp } from '../src/app.js';
 import { maxBytes } from '../src/images.js';
 import { Products } from '../src/products.js';
-import { seed } from '../src/seed.js';
+import { seed, samples } from '../src/seed.js';
 
 let container: StartedMongoDBContainer;
 let app: INestApplication;
@@ -87,10 +87,11 @@ test('seed is repeatable and catalog and images persist across restarts', async 
   await app.close();
   await start();
   const { items } = await request('/products');
-  assert.equal(items.length, 3);
+  assert.equal(items.length, samples.length);
   for (const item of items) {
     const filtered = await request('/products?category=' + item.category);
-    assert.deepEqual(filtered.items, [item]);
+    assert.ok(filtered.items.some((entry: { id: string }) => entry.id === item.id));
+    assert.ok(filtered.items.every((entry: { category: string }) => entry.category === item.category));
     const detail = await request('/products/' + item.id);
     assert.equal(detail.images[0].thumbnailUrl, item.thumbnailUrl);
     assert.ok(detail.variants.length);
@@ -100,6 +101,8 @@ test('seed is repeatable and catalog and images persist across restarts', async 
     assert.equal(thumb.format, 'webp');
     assert.equal(Math.max(thumb.width, thumb.height), 320);
   }
+  const multiColor = await request('/products/000000000000000000000005');
+  assert.deepEqual(multiColor.images.map((img: { color?: string }) => img.color), ['Zeytin', 'Siyah', 'Lacivert']);
   assert.equal((await request('/products?q=canvas-crm-39')).items[0].category, 'footwear');
   assert.equal((await request('/products?q=seramik&category=home')).items.length, 1);
   assert.equal((await request('/products?q=.*')).items.length, 0);

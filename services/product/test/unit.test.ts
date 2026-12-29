@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { listSchema, orderSchema, productSchema } from '../src/schema.js';
+import { samples } from '../src/seed.js';
 
 const base = { name: 'T-shirt', material: 'Cotton', description: 'Crew neck' };
 const variant = { sku: ' tee-m ', color: 'Green', priceKurus: 49990 };
@@ -39,4 +40,21 @@ test('bounds pagination and rejects malformed image orders', () => {
   const id = 'fb7603eb-6fea-4068-8427-77cceebda8ea';
   assert.equal(orderSchema.safeParse({ imageIds: [id, id] }).success, false);
   assert.equal(orderSchema.safeParse({ imageIds: ['../file'] }).success, false);
+});
+
+test('seeded catalog samples have unique SKUs across all products and consistent color media', () => {
+  const allSkus = new Set<string>();
+  for (const entry of samples) {
+    const parsed = productSchema.parse(entry.product);
+    const variantColors = new Set(parsed.variants.map(v => v.color));
+    for (const v of parsed.variants) {
+      assert.ok(!allSkus.has(v.sku), `Duplicate SKU across catalog: ${v.sku}`);
+      allSkus.add(v.sku);
+    }
+    for (const media of entry.media) {
+      if (media.color) assert.ok(variantColors.has(media.color), `Unmatched media color ${media.color}`);
+    }
+  }
+  assert.ok(samples.length >= 7);
+  assert.ok(allSkus.size >= 40);
 });

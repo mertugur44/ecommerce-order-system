@@ -7,6 +7,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { createApp } from '../src/app.js';
 import { Database } from '../src/database.js';
 import { Lifecycle } from '../src/lifecycle.js';
+import { seedStock } from '../src/seed.js';
 import { event, paymentEvent } from '../../shared/events.js';
 
 let container: StartedPostgreSqlContainer;
@@ -35,7 +36,7 @@ const catalog = createServer((req, res) => {
   res.end(JSON.stringify({
     id, status: 'published',
     variants: (id === secondId ? ['C'] : [
-      'A', 'B', 'RACE', 'RETRY', 'FAIL', 'LOAD', 'STATE', 'PAIR', 'OUTAGE', 'INVALID', 'EARLY', 'DEADLINE',
+      'A', 'B', 'RACE', 'RETRY', 'FAIL', 'LOAD', 'STATE', 'PAIR', 'OUTAGE', 'INVALID', 'EARLY', 'DEADLINE', 'ACCT',
     ])
       .map(sku => ({ sku, priceKurus: price })),
   }));
@@ -301,4 +302,161 @@ test('measure successful order creation p95 under concurrent load', async t => {
   const p95 = durations[Math.ceil(durations.length * 0.95) - 1];
   t.diagnostic(`50 successful concurrent orders, p95=${p95?.toFixed(2)} ms`);
   assert.equal(await stock('LOAD'), 0);
+});
+
+test('customer auth uses scrypt hashes, persists sessions across restart, and revokes on logout/password change', async () => {
+  const adminCall = async (path: string, method = 'GET', body?: unknown, key?: string) => {
+    const headers: Record<string, string> = { authorization: 'Bearer ' + token };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (key) headers['idempotency-key'] = key;
+    const res = await fetch(base + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const data = res.status === 204 ? undefined : await res.json().catch(() => undefined);
+    return { status: res.status, data };
+  };
+
+  assert.equal((await fetch(base + '/admin/customers/register', { method: 'POST' })).status, 401);
+
+  const custEmail = `member-${randomUUID().slice(0, 8)}@example.com`;
+  // Weak password rejected with 400
+  assert.equal((await adminCall('/admin/customers/register', 'POST', {
+    email: custEmail, password: 'weakpassword', firstName: 'Ada', lastName: 'Yılmaz',
+  })).status, 400);
+
+  const reg = await adminCall('/admin/customers/register', 'POST', {
+    email: custEmail.toUpperCase(),
+    password: 'StrongPass#2026',
+    firstName: 'Ada',
+    lastName: 'Yılmaz',
+    phone: '+90 555 000 00 00',
+  });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.data.customer.email, custEmail);
+  assert.equal(reg.data.customer.passwordHash, undefined);
+
+  // Duplicate email rejected with 409
+  assert.equal((await adminCall('/admin/customers/register', 'POST', {
+    email: custEmail, password: 'AnotherPass#2026', firstName: 'A', lastName: 'B',
+  })).status, 409);
+
+  // Verify scrypt hash and hashed session token in PostgreSQL (no plaintext secrets)
+  const db = app.get(Database).pool;
+  const { rows: [stored] } = await db.query('SELECT password_hash FROM customers WHERE id = $1', [reg.data.customer.id]);
+  assert.match(stored.password_hash, /^scrypt\$16384\$8\$1\$[a-f0-9]{32}\$[a-f0-9]{128}$/);
+  assert.ok(!stored.password_hash.includes('StrongPass#2026'));
+  const { rows: sessions } = await db.query('SELECT token_hash FROM customer_sessions WHERE customer_id = $1', [reg.data.customer.id]);
+  assert.equal(sessions.length, 1);
+  assert.notEqual(sessions[0].token_hash, reg.data.token);
+
+  // Second login creates a second persistent session
+  const second = await adminCall('/admin/customers/login', 'POST', { email: custEmail, password: 'StrongPass#2026' });
+  assert.equal(second.status, 200);
+  assert.equal((await adminCall('/admin/customers/login', 'POST', { email: custEmail, password: 'WrongPassword' })).status, 401);
+
+  // Restart service to verify session persistence in PostgreSQL
+  await app.close();
+  await start();
+
+  const verified = await adminCall('/admin/customers/sessions/verify', 'POST', { token: reg.data.token });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.data.id, reg.data.customer.id);
+
+  // Profile update
+  const updated = await adminCall(`/admin/customers/${reg.data.customer.id}/profile`, 'PATCH', {
+    firstName: 'Deniz', lastName: 'Kaya', phone: '+90 555 111 22 33',
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.data.firstName, 'Deniz');
+
+  // Password change enforces policy and revokes other sessions while keeping current token
+  assert.equal((await adminCall(`/admin/customers/${reg.data.customer.id}/password`, 'POST', {
+    currentPassword: 'StrongPass#2026', newPassword: 'short', keepToken: reg.data.token,
+  })).status, 400);
+  assert.equal((await adminCall(`/admin/customers/${reg.data.customer.id}/password`, 'POST', {
+    currentPassword: 'WrongPassword', newPassword: 'NewStrong#2026', keepToken: reg.data.token,
+  })).status, 401);
+  assert.equal((await adminCall(`/admin/customers/${reg.data.customer.id}/password`, 'POST', {
+    currentPassword: 'StrongPass#2026', newPassword: 'NewStrong#2026', keepToken: reg.data.token,
+  })).status, 204);
+  assert.equal((await adminCall('/admin/customers/sessions/verify', 'POST', { token: second.data.token })).status, 401);
+  assert.equal((await adminCall('/admin/customers/sessions/verify', 'POST', { token: reg.data.token })).status, 200);
+
+  // Explicit logout revokes current session
+  assert.equal((await adminCall('/admin/customers/sessions/revoke', 'POST', { token: reg.data.token })).status, 204);
+  assert.equal((await adminCall('/admin/customers/sessions/verify', 'POST', { token: reg.data.token })).status, 401);
+});
+
+test('customer orders enforce strict ownership and never auto-link historical guest orders', async () => {
+  await stock('ACCT', 3);
+  const adminCall = async (path: string, method = 'GET', body?: unknown, key?: string) => {
+    const headers: Record<string, string> = { authorization: 'Bearer ' + token };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (key) headers['idempotency-key'] = key;
+    const res = await fetch(base + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const data = res.status === 204 ? undefined : await res.json().catch(() => undefined);
+    return { status: res.status, data };
+  };
+
+  const aliceEmail = `alice-${randomUUID().slice(0, 8)}@example.com`;
+  const bobEmail = `bob-${randomUUID().slice(0, 8)}@example.com`;
+
+  // Guest order placed BEFORE Alice creates an account using the same email
+  const guestOrder = await buy({ email: aliceEmail, items: [item('ACCT', 1)] });
+  assert.equal(guestOrder.status, 201);
+
+  const alice = await adminCall('/admin/customers/register', 'POST', {
+    email: aliceEmail, password: 'AlicePass#2026', firstName: 'Alice', lastName: 'One',
+  });
+  const bob = await adminCall('/admin/customers/register', 'POST', {
+    email: bobEmail, password: 'BobPass#20261!', firstName: 'Bob', lastName: 'Two',
+  });
+
+  // Historical guest order is NOT linked to Alice's account
+  const aliceBefore = await adminCall(`/admin/customers/${alice.data.customer.id}/orders`);
+  assert.equal(aliceBefore.status, 200);
+  assert.equal(aliceBefore.data.items.length, 0);
+  assert.equal((await adminCall(`/admin/customers/${alice.data.customer.id}/orders/${guestOrder.data.id}`)).status, 404);
+
+  // Guest order remains trackable via orderId + email
+  const guestLookup = await adminCall(`/admin/orders/${guestOrder.data.id}/lookup`, 'POST', { email: aliceEmail });
+  assert.equal(guestLookup.status, 201);
+
+  // Authenticated orders for Alice and Bob
+  const aliceOrder = await adminCall(
+    `/admin/customers/${alice.data.customer.id}/orders`,
+    'POST',
+    { email: aliceEmail, items: [item('ACCT', 1)] },
+    randomUUID(),
+  );
+  const bobOrder = await adminCall(
+    `/admin/customers/${bob.data.customer.id}/orders`,
+    'POST',
+    { email: bobEmail, items: [item('ACCT', 1)] },
+    randomUUID(),
+  );
+  assert.equal(aliceOrder.status, 201);
+  assert.equal(bobOrder.status, 201);
+
+  const aliceList = await adminCall(`/admin/customers/${alice.data.customer.id}/orders`);
+  assert.deepEqual(aliceList.data.items.map((o: { id: string }) => o.id), [aliceOrder.data.id]);
+  assert.equal((await adminCall(`/admin/customers/${alice.data.customer.id}/orders/${aliceOrder.data.id}`)).status, 200);
+
+  // Cross-customer access is strictly denied with 404
+  assert.equal((await adminCall(`/admin/customers/${bob.data.customer.id}/orders/${aliceOrder.data.id}`)).status, 404);
+  assert.equal((await adminCall(`/admin/customers/${alice.data.customer.id}/orders/${bobOrder.data.id}`)).status, 404);
+});
+
+test('repeatable stock seed initializes missing SKUs without overwriting existing inventory and keeps variants isolated', async () => {
+  const db = app.get(Database);
+  const firstRun = await seedStock(db);
+  assert.ok(firstRun.inserted > 30);
+  assert.equal(await stock('COAT-OLV-M'), 5);
+  assert.equal(await stock('COAT-BLK-M'), 5);
+
+  // Legitimate inventory adjustment is preserved when seedStock runs again
+  await stock('COAT-OLV-M', -2);
+  assert.equal(await stock('COAT-OLV-M'), 3);
+  const secondRun = await seedStock(db);
+  assert.equal(secondRun.inserted, 0);
+  assert.equal(await stock('COAT-OLV-M'), 3);
+  assert.equal(await stock('COAT-BLK-M'), 5);
 });
