@@ -1,8 +1,16 @@
 # E-commerce order system
 
+[![CI](https://github.com/mertugur44/ecommerce-order-system/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mertugur44/ecommerce-order-system/actions/workflows/ci.yml?query=branch%3Amain)
+
 Uğur is a Turkish storefront built with React, TypeScript and Vite. A NestJS backend for frontend (BFF) serves the built site and its same-origin API. The browser uses only the BFF. The product service owns descriptions, variants, prices and image references in MongoDB. It stores full-size WebP images and thumbnails in a local Docker volume.
 
 The order service owns SKU inventory, reservations and orders in PostgreSQL. It reads published products over HTTP and saves the agreed prices with each order. The payment service has a separate PostgreSQL database and a deterministic fake provider. Orders and payments communicate through Kafka. The project runs locally. Real payment gateways, cloud services and live deployment are out of scope.
+
+## Storefront
+
+| Homepage | Catalog | Product detail |
+| --- | --- | --- |
+| [![Uğur storefront homepage](docs/screenshots/storefront.jpg)](docs/screenshots/storefront.jpg) | [![Catalog with category filters and search](docs/screenshots/catalog.jpg)](docs/screenshots/catalog.jpg) | [![Product size options and stock availability](docs/screenshots/product.jpg)](docs/screenshots/product.jpg) |
 
 ## Architecture
 
@@ -149,6 +157,8 @@ To exercise a payment outage, run `docker compose stop payment`, place orders an
 
 ## Development and verification
 
+The [main branch CI run](https://github.com/mertugur44/ecommerce-order-system/actions/runs/52423913363) passed all **77 tests** (31 unit, 37 integration and 9 Playwright). Type checking, lint and build also passed.
+
 Use Node.js 24.6+ or 26, npm and a running Docker engine. Integration tests start isolated MongoDB 8.0, PostgreSQL 18 and Apache Kafka 4.1.2 containers, a temporary image directory and an HTTP catalog fixture. They do not require the Compose stack.
 
 ```sh
@@ -163,7 +173,7 @@ npm run test:browser
 
 The browser suite needs Google Chrome locally. It creates a new Compose project with a random loopback port, temporary credentials and memory-backed storage. It seeds the seven-product catalog and demo stock, runs one Playwright worker and stops the test stack in a finally block. Existing demo databases and the local environment file are independent of this run.
 
-The seven browser scenarios cover checkout, tracking, rejection, expiry, refunds, mobile stock limits, product administration, account isolation and color-specific inventory. The expiry scenario ages a single test order in the temporary database and lets the real worker cancel it.
+The nine Playwright tests cover checkout, tracking, rejection, expiry, refunds, mobile stock limits, product administration, account isolation and color-specific inventory. Two tests check recovery from missing payment data, bounded retries and manual refresh after cancellation. The expiry scenario ages a single test order in the temporary database and lets the real worker cancel it.
 
 The service suites check authorization, CSRF, idempotency, rejection, expiration under lock contention, duplicate events, dead letters, outbox recovery and stock restoration. The concurrency test submits 50 purchases for one unit and expects one reservation and 49 conflicts. The outage test expects all three orders to complete after the payment service restarts.
 
