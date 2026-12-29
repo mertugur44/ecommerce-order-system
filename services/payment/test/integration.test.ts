@@ -212,6 +212,9 @@ test('failed payment restores inventory once across duplicate and delayed events
   await paymentState(id, 'PENDING');
   await settle(id, 'failure');
   await state(id, 'IPTAL');
+  const path = '/admin/orders/' + id;
+  assert.equal((await request(orders, path)).cancellationReason, 'PAYMENT_FAILED');
+  assert.equal((await request(orders, path + '/lookup', { email: 'buyer@example.com' }, 201)).cancellationReason, 'PAYMENT_FAILED');
   await published(orderPool(), id, 'OrderCancelled');
   const failed = await published(paymentPool(), id, 'PaymentFailed');
   await send(paymentTopic, failed);
@@ -238,6 +241,7 @@ test('expiration and late settlement compensate without reconfirming or releasin
   const refunded = await published(paymentPool(), id, 'PaymentRefunded');
   await processed(orderPool(), refunded);
   await state(id, 'IPTAL');
+  assert.equal((await request(orders, '/admin/orders/' + id)).cancellationReason, 'PAYMENT_EXPIRED');
   assert.equal(await stock(), before);
 });
 
@@ -278,8 +282,15 @@ test('administrator refund releases stock only after payment refund confirmation
   await request(orders, '/admin/orders/' + id + '/refund', {}, 409);
   await settle(id, 'success');
   await state(id, 'ONAYLANDI');
-  await refund(id);
+  await request(orders, '/admin/orders/' + id + '/refund', {}, 401, false);
+  assert.equal(await stock(), before - 1);
+  await payments.close();
+  await Promise.all([refund(id), refund(id)]);
+  assert.equal(await stock(), before - 1);
+  await startPayment();
   await state(id, 'IADE_EDILDI');
+  await request(orders, '/admin/orders/' + id + '/refund', {}, 409);
+  await published(orderPool(), id, 'RefundRequested');
   await paymentState(id, 'REFUNDED');
   const refunded = await published(paymentPool(), id, 'PaymentRefunded');
   const duplicate = { ...refunded, eventId: randomUUID() };

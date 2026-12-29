@@ -66,3 +66,19 @@ Gerçek entegrasyon öncesinde tahsilat ve iade için ayrı, kalıcı işlem kim
 | Çok renkli ürünlerde `colorImages` eşlemesiyle renk bazlı görsel sunmak | Renk seçildiğinde ilgili WebP görseli anında gösterilir; mevcut yönetici yükleme ve sıralama sözleşmeleri bozulmaz. | Her renk için ayrı ürün belgesi açmak katalog listesini tekrarlarla şişirirdi. |
 
 Yönetici oturumları tek BFF sürecinde, müşteri oturumları ise PostgreSQL'de kalıcı olarak tutulur. Ödeme ekranı yalnız sahte sağlayıcıyla çalışır. Gerçek sağlayıcı entegrasyonunda yerel sonuç seçimi kaldırılmalıdır.
+
+## 5. aşama · Ödeme sonuçları ve iade
+
+| Karar | Gerekçe | Düşünülen alternatif |
+| --- | --- | --- |
+| İptal nedenini sipariş durumuyla aynı işlemde kaydetmek | Reddin ve süre dolumunun stok etkisi aynı. Müşteri ve yönetici iptal nedenini geçmişte de görebilir. Eski kayıtlarda neden boş kalır. | Ödeme durumundan neden çıkarmak, geç ödeme iadesinde veya servis kesintisinde yanlış sonuç verebilirdi. |
+| Siparişin kilit altında değerlendirilen süresine öncelik vermek | Geç başarı iade edilir. Stok yalnız ilk iptalde geri açılır. Eşzamanlı iade istekleri tek olay üretir. | Tarayıcı saati ve bağımsız stok güncellemeleri yarış koşulu yaratırdı. |
+| Üç görünümde ortak durum metni kullanmak | Misafir, müşteri ve yönetici aynı iptal nedenini görür. Ödeme kaydı henüz oluşmadıysa null, servis erişilemiyorsa ödeme alanı eksik döner. | Ödeme kesintisinde tüm sipariş detayını gizlemek müşterinin mevcut durumu görmesini engellerdi. |
+
+## 6. aşama · Sürekli entegrasyon ve tarayıcı testleri
+
+| Karar | Gerekçe | Düşünülen alternatif |
+| --- | --- | --- |
+| GitHub Actions üzerinde PR ve main gönderimlerinde aynı npm komutlarını kullanmak | Kilit dosyasıyla kurulum, statik kontroller, derleme, Testcontainers ve Playwright ayrı adımlarda izlenir. | Tek komut hata kaynağını ayırmayı zorlaştırırdı. |
+| Playwright için ayrı Compose projesi, rastgele loopback portu ve tmpfs kullanmak | Her çalıştırmada başlangıç stoğu öngörülebilir. Mevcut demo veritabanları ve yapılandırma dosyası korunur. | Paylaşılan demo stoğu, önceki siparişlerin sonucuna bağımlılık yaratırdı. |
+| Süre dolumu testinde yalnız geçici siparişin tarihini geriye almak | Gerçek işçi, kilit ve stok iadesi yolu 15 dakika beklemeden sınanır. | Üretim koduna test için değişken süre eklemek işlem kurallarını değiştirebilirdi. |

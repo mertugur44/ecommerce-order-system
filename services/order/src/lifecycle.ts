@@ -28,8 +28,12 @@ export class Lifecycle {
     return order;
   }
 
-  private async release(client: PoolClient, order: Order, status: 'IPTAL' | 'IADE_EDILDI') {
-    await client.query('UPDATE orders SET status = $2 WHERE id = $1', [order.id, status]);
+  private async release(client: PoolClient, order: Order, result: 'PAYMENT_FAILED' | 'PAYMENT_EXPIRED' | 'IADE_EDILDI') {
+    const status = result === 'IADE_EDILDI' ? result : 'IPTAL';
+    await client.query(
+      'UPDATE orders SET status = $2, cancellation_reason = $3 WHERE id = $1',
+      [order.id, status, status === 'IPTAL' ? result : null],
+    );
     const { rows } = await client.query<{ sku: string; quantity: number }>(
       'SELECT sku, quantity FROM order_items WHERE order_id = $1 ORDER BY sku COLLATE "C"', [order.id],
     );
@@ -50,7 +54,7 @@ export class Lifecycle {
     for (const { id } of rows) {
       await this.db.transaction(async client => {
         const order = await this.lock(client, id);
-        if (order.status === initialStatus && order.expired) await this.release(client, order, 'IPTAL');
+        if (order.status === initialStatus && order.expired) await this.release(client, order, 'PAYMENT_EXPIRED');
       });
     }
   }
@@ -72,7 +76,7 @@ export class Lifecycle {
   async apply(client: PoolClient, message: PaymentEvent) {
     const order = await this.lock(client, message.orderId);
     if (Number(order.total_kurus) !== message.data.amountKurus) throw new Error('Payment amount mismatch');
-    if (order.status === initialStatus && order.expired) await this.release(client, order, 'IPTAL');
+    if (order.status === initialStatus && order.expired) await this.release(client, order, 'PAYMENT_EXPIRED');
 
     switch (message.type) {
       case 'PaymentSucceeded':
@@ -83,7 +87,7 @@ export class Lifecycle {
         }
         break;
       case 'PaymentFailed':
-        if (order.status === initialStatus) await this.release(client, order, 'IPTAL');
+        if (order.status === initialStatus) await this.release(client, order, 'PAYMENT_FAILED');
         break;
       case 'PaymentRefunded':
         if (order.status === 'ONAYLANDI' && order.refund_requested) {
@@ -97,7 +101,8 @@ export class Lifecycle {
 
   async status(id: string) {
     const { rows: [row] } = await this.db.pool.query(
-      'SELECT id, status, refund_requested AS "refundRequested" FROM orders WHERE id = $1', [id],
+      `SELECT id, status, refund_requested AS "refundRequested", cancellation_reason AS "cancellationReason"
+       FROM orders WHERE id = $1`, [id],
     );
     if (!row) throw new NotFoundException('Order not found');
     return row;

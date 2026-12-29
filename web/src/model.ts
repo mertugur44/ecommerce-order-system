@@ -30,6 +30,7 @@ export type Order = {
   totalKurus: number
   email?: string
   refundRequested?: boolean
+  cancellationReason?: 'PAYMENT_FAILED' | 'PAYMENT_EXPIRED' | null
   items: { sku: string; productId: string; priceKurus: number; quantity: number }[]
   payment?: { status: 'PENDING' | 'SUCCEEDED' | 'FAILED' | 'REFUNDED'; cancelled: boolean } | null
 }

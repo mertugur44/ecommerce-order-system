@@ -11,7 +11,7 @@
     "lint": "eslint services web",
     "start:bff": "node --env-file-if-exists=.env dist/services/bff/src/main.js",
     "dev:web": "vite web",
-    "test:browser": "playwright test web/test --workers=1",
+    "test:browser": "node web/test/run.mjs",
     "start": "node --env-file-if-exists=.env dist/services/product/src/main.js",
     "start:order": "node --env-file-if-exists=.env dist/services/order/src/main.js",
     "start:payment": "node --env-file-if-exists=.env dist/services/payment/src/main.js",

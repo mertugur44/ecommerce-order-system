@@ -65,6 +65,7 @@ const upstream = createServer(async (req, res) => {
     if (parsed?.email !== 'buyer@example.com') res.writeHead(404).end();
     else res.end(JSON.stringify({ id: orderId, status: 'ODEME_BEKLIYOR' }));
   } else if (req.url === '/admin/payments/' + orderId) {
+    if (paymentOffline) return res.writeHead(503).end();
     res.end(JSON.stringify({ status: 'PENDING' }));
   } else res.end('{}');
 });
@@ -120,9 +121,28 @@ test('server session is required, protected against cross-site writes and revoke
   assert.ok(!header.includes(token));
   const cookie = header.split(';')[0]!;
   assert.equal((await request('/admin/orders', undefined, { cookie })).status, 200);
+  const refund = '/admin/orders/' + orderId + '/refund';
+  assert.equal((await request(refund, {})).status, 401);
+  assert.equal((await request(refund, {}, { cookie, 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await request(refund, {}, { cookie, 'x-storefront': '' })).status, 403);
   assert.equal((await request('/admin/logout', {}, { cookie, 'sec-fetch-site': 'cross-site' })).status, 403);
   assert.equal((await request('/admin/logout', {}, { cookie })).status, 204);
   assert.equal((await request('/admin/orders', undefined, { cookie })).status, 401);
+});
+
+let paymentOffline = false;
+
+test('tracking keeps the verified order visible while payment is offline', async () => {
+  paymentOffline = true;
+  try {
+    const result = await request('/orders/track', { orderId, email: 'buyer@example.com' });
+    assert.equal(result.status, 200);
+    const order = await result.json();
+    assert.equal(order.status, 'ODEME_BEKLIYOR');
+    assert.equal(order.payment, undefined);
+  } finally {
+    paymentOffline = false;
+  }
 });
 
 test('checkout forwards its key and only verified customers can track or settle an order', async () => {
@@ -163,6 +183,7 @@ test('customer auth isolates cookies from admin, enforces CSRF, ownership, secur
 
   // Customer cookie cannot access admin routes; admin cookie cannot access customer account routes
   assert.equal((await request('/admin/orders', undefined, { cookie: custCookie })).status, 401);
+  assert.equal((await request('/admin/orders/' + orderId + '/refund', {}, { cookie: custCookie })).status, 401);
   const adminLogin = await request('/admin/login', { password });
   const adminCookie = adminLogin.headers.get('set-cookie')!.split(';')[0]!;
   assert.equal((await request('/account/me', undefined, { cookie: adminCookie })).status, 401);

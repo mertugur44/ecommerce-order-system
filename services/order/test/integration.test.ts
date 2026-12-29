@@ -436,7 +436,16 @@ test('customer orders enforce strict ownership and never auto-link historical gu
   assert.equal(aliceOrder.status, 201);
   assert.equal(bobOrder.status, 201);
 
+  const db = app.get(Database);
+  const failure = paymentEvent.parse(event('PaymentFailed', aliceOrder.data.id, aliceOrder.data.totalKurus, 'rejected'));
+  const lifecycle = app.get(Lifecycle);
+  await db.process(failure, lifecycle.apply.bind(lifecycle));
   const aliceList = await adminCall(`/admin/customers/${alice.data.customer.id}/orders`);
+  assert.equal(aliceList.data.items[0].cancellationReason, 'PAYMENT_FAILED');
+  const detail = await adminCall(`/admin/customers/${alice.data.customer.id}/orders/${aliceOrder.data.id}`);
+  assert.equal(detail.data.cancellationReason, 'PAYMENT_FAILED');
+  const adminList = await adminCall('/admin/orders');
+  assert.equal(adminList.data.items.find((o: { id: string }) => o.id === aliceOrder.data.id).cancellationReason, 'PAYMENT_FAILED');
   assert.deepEqual(aliceList.data.items.map((o: { id: string }) => o.id), [aliceOrder.data.id]);
   assert.equal((await adminCall(`/admin/customers/${alice.data.customer.id}/orders/${aliceOrder.data.id}`)).status, 200);
 

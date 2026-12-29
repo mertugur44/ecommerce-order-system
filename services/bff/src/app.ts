@@ -233,6 +233,7 @@ async function payment(services: Services, orderId: string, trace: string) {
     return await services.call('payment', '/admin/payments/' + orderId, trace);
   } catch (error) {
     if (error instanceof HttpException && error.getStatus() === 404) return null;
+    if (error instanceof HttpException && error.getStatus() === 503) return undefined;
     throw error;
   }
 }

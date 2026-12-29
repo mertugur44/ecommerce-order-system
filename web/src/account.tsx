@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, message, money, type Customer, type Order, type Page } from './model.js'
 import { Pages, useResource } from './shop.js'
-import { Receipt, states } from './track.js'
+import { awaitingUpdate, orderLabel, Receipt } from './track.js'
 import { EyeIcon, EyeOffIcon } from './icons.js'
 
 type AccountTab = 'profile' | 'orders' | 'password'
@@ -528,7 +528,7 @@ function CustomerOrders({ customerEmail }: { customerEmail: string }) {
                   {new Date(order.createdAt).toLocaleString('tr-TR')}
                   <small>{order.id}</small>
                 </span>
-                <span className="status-chip">{states[order.status]}</span>
+                <span className="status-chip">{orderLabel(order)}</span>
                 <strong className="entry-price">{money(order.totalKurus)}</strong>
               </button>
             ))}
@@ -548,7 +548,7 @@ function CustomerOrderDetail({ id, customerEmail, onBack }: { id: string; custom
 
   useEffect(() => {
     if (!order) return
-    if (order.status === 'ODEME_BEKLIYOR' || (order.status === 'ONAYLANDI' && order.refundRequested)) {
+    if (awaitingUpdate(order)) {
       const timer = setTimeout(() => setRefresh(n => n + 1), 1200)
       return () => clearTimeout(timer)
     }

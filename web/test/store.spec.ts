@@ -1,10 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { loadEnvFile } from 'node:process'
-
-loadEnvFile()
-test.use({ channel: 'chrome' })
-const base = 'http://127.0.0.1:4173'
+const base = process.env.STORE_TEST_URL!
+if (!base || !process.env.ADMIN_PASSWORD) throw new Error('Run npm run test:browser to start the isolated test stack')
+test.use({ channel: process.env.CI ? undefined : 'chrome' })
 const password = process.env.ADMIN_PASSWORD!
 const email = 'buyer@example.com'
 const click = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click()
@@ -25,8 +24,9 @@ async function checkout(page: Page, outcome: 'success' | 'failure') {
   await page.getByLabel('E-posta').fill(email)
   await click(page, 'Siparişi onayla')
   const id = await page.locator('.code').innerText()
+  await expect(page.getByText('Ödeme için sipariş tarihinden itibaren 15 dakikanız var.')).toBeVisible()
   await click(page, outcome === 'success' ? 'Ödemeyi tamamla' : 'Ödemeyi reddet')
-  await expect(page.getByText(outcome === 'success' ? 'Sipariş onaylandı' : 'Sipariş iptal edildi')).toBeVisible()
+  await expect(page.getByRole('heading', { name: outcome === 'success' ? 'Sipariş onaylandı' : 'Ödeme reddedildi' })).toBeVisible()
   return id
 }
 
@@ -45,15 +45,52 @@ test('customer checkout, email verification, tracking and admin refund', async (
   await page.getByRole('button', {name: new RegExp(id)}).click()
   await click(page, 'İade başlat')
   await expect(page.getByRole('heading', {name:'İade edildi'})).toBeVisible()
+  await expect(page.getByText('Ödeme iade edildi. Stok geri açıldı.')).toBeVisible()
   await click(page, 'Çıkış yap')
   await expect(page.getByLabel('Parola')).toBeVisible()
 })
 
 test('rejected payment releases stock', async ({page}) => {
   await checkout(page, 'failure')
+  await expect(page.getByText('Ödeme reddedildi. Siparişiniz iptal edildi.')).toBeVisible()
   await page.getByText('Alışverişe dön').click()
   await page.getByRole('link', {name:/Yeşil Pamuklu/}).click()
   await expect(page.getByRole('button', {name:'Yeşil · M'})).toBeEnabled()
+})
+
+test('expired checkout restores stock and shows the same reason in guest tracking and administration', async ({ page }) => {
+  await page.goto(base)
+  await page.getByRole('link', { name: /Yeşil Pamuklu/ }).click()
+  await click(page, 'Yeşil · M')
+  await click(page, 'Sepete ekle')
+  await page.getByText('Sepeti görüntüle').click()
+  await page.getByLabel('E-posta').fill(email)
+  await click(page, 'Siparişi onayla')
+  const id = await page.locator('.code').innerText()
+  await expect(page.getByRole('button', { name: 'Ödemeyi tamamla' })).toBeVisible()
+  const project = process.env.STORE_TEST_PROJECT
+  if (!project || !/^store-test-[0-9a-f-]{36}$/.test(project) || !/^[0-9a-f-]{36}$/.test(id)) {
+    throw new Error('Expected an isolated test order')
+  }
+  // Age only this fixture. The real expiry worker still makes the transition.
+  execFileSync('docker', ['exec', project + '-postgres-1', 'psql', '-U', 'orders', '-d', 'orders',
+    '-v', 'ON_ERROR_STOP=1', '-c', `UPDATE orders SET created_at = now() - interval '16 minutes' WHERE id = '${id}'`])
+  await expect(page.getByRole('heading', { name: 'Ödeme süresi doldu' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Ödemeyi tamamla' })).toHaveCount(0)
+  await page.getByText('Sipariş takibi').click()
+  await page.getByLabel('Sipariş numarası').fill(id)
+  await page.getByLabel('E-posta').fill(email)
+  await click(page, 'Siparişi sorgula')
+  await expect(page.getByText('15 dakika içinde ödeme yapılmadı. Siparişiniz iptal edildi.')).toBeVisible()
+  await login(page)
+  await click(page, 'Siparişler')
+  const entry = page.getByRole('button', { name: new RegExp(id) })
+  await expect(entry).toContainText('Ödeme süresi doldu')
+  await entry.click()
+  await expect(page.getByRole('heading', { name: 'Ödeme süresi doldu' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'İade başlat' })).toHaveCount(0)
+  const product = await (await page.request.get(base + '/api/products/000000000000000000000001')).json()
+  expect(product.variants.find((v: { sku: string }) => v.sku === 'TEE-GRN-M').available).toBe(1)
 })
 
 test('mobile filtering, one detail request, unavailable options and quantity limits', async ({page}) => {
@@ -161,13 +198,16 @@ test('customer account registration, session persistence, order history, cross-u
   await click(pageA, 'Siparişi onayla')
   const orderIdA = await pageA.locator('.code').innerText()
   await click(pageA, 'Ödemeyi reddet')
-  await expect(pageA.getByText('Sipariş iptal edildi')).toBeVisible()
+  await expect(pageA.getByRole('heading', { name: 'Ödeme reddedildi' })).toBeVisible()
 
   await pageA.goto(base + '/#hesap')
   await click(pageA, 'SİPARİŞLERİM')
-  await pageA.getByRole('button', { name: new RegExp(orderIdA) }).click()
+  const entry = pageA.getByRole('button', { name: new RegExp(orderIdA) })
+  await expect(entry).toContainText('Ödeme reddedildi')
+  await entry.click()
   await expect(pageA.getByRole('heading', { name: 'SİPARİŞ DETAYI' })).toBeVisible()
   await expect(pageA.locator('.code')).toHaveText(orderIdA)
+  await expect(pageA.getByText('Ödeme reddedildi. Siparişiniz iptal edildi.')).toBeVisible()
 
   // Separate customer B registers and cannot access customer A's order
   const ctxB = await browser.newContext()

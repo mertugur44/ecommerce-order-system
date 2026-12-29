@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, message, money, type Order, type Page, type Product, type Summary } from './model.js'
 import { Pages, useResource } from './shop.js'
 import { ProductEditor } from './ProductEditor.js'
-import { Receipt, states } from './track.js'
+import { awaitingUpdate, orderLabel, Receipt } from './track.js'
 import { EmblemIcon } from './icons.js'
 
 export function Admin() {
@@ -224,7 +224,7 @@ function Orders() {
               {o.email}
               <small>{o.id}</small>
             </span>
-            <span className="status-chip">{states[o.status]}</span>
+            <span className="status-chip">{orderLabel(o)}</span>
             <strong className="entry-price">{money(o.totalKurus)}</strong>
           </button>
         ))}
@@ -241,7 +241,7 @@ function OrderDetails({ id, close }: { id: string; close: () => void }) {
   const { data, pending } = useResource<Order>('/admin/orders/' + id, refresh)
 
   useEffect(() => {
-    if (data?.status !== 'ONAYLANDI' || !data.refundRequested) return
+    if (!data || !awaitingUpdate(data)) return
     const timer = setTimeout(() => setRefresh(n => n + 1), 1200)
     return () => clearTimeout(timer)
   }, [data])

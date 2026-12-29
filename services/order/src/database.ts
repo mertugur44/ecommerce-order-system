@@ -49,6 +49,9 @@ export class Database extends ServiceDatabase {
         created_at timestamptz NOT NULL DEFAULT now()
       );
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_requested boolean NOT NULL DEFAULT false;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancellation_reason text
+        CHECK (cancellation_reason IS NULL OR
+               (status = 'IPTAL' AND cancellation_reason IN ('PAYMENT_FAILED', 'PAYMENT_EXPIRED')));
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_id uuid REFERENCES customers(id);
       CREATE INDEX IF NOT EXISTS pending_orders ON orders (created_at) WHERE status = 'ODEME_BEKLIYOR';
       CREATE INDEX IF NOT EXISTS orders_customer ON orders (customer_id, created_at DESC, id DESC) WHERE customer_id IS NOT NULL;

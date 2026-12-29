@@ -3,11 +3,40 @@ import { api, message, money, type Order } from './model.js'
 
 export type Lookup = { email: string; orderId: string }
 
-export const states = {
+const states = {
   ODEME_BEKLIYOR: 'Ödeme bekleniyor',
   ONAYLANDI: 'Sipariş onaylandı',
   IPTAL: 'Sipariş iptal edildi',
   IADE_EDILDI: 'İade edildi',
+}
+
+export function orderLabel(order: Order) {
+  if (order.status === 'IPTAL') {
+    if (order.cancellationReason === 'PAYMENT_EXPIRED') return 'Ödeme süresi doldu'
+    if (order.cancellationReason === 'PAYMENT_FAILED') return 'Ödeme reddedildi'
+  }
+  if (order.status === 'ONAYLANDI' && order.refundRequested) return 'İade işleniyor'
+  return states[order.status]
+}
+
+export function awaitingUpdate(order: Order) {
+  return order.status === 'ODEME_BEKLIYOR' ||
+    (order.status === 'ONAYLANDI' && order.refundRequested) ||
+    (order.status === 'IPTAL' && order.payment?.status === 'SUCCEEDED')
+}
+
+function receiptMessage(order: Order) {
+  if (order.status === 'IPTAL') {
+    if (order.payment?.status === 'REFUNDED') return 'Geç gelen ödeme iade edildi. Sipariş iptal edildi.'
+    if (order.payment?.status === 'SUCCEEDED') return 'Geç gelen ödeme iade ediliyor. Sipariş iptal edildi.'
+    if (order.cancellationReason === 'PAYMENT_EXPIRED') return '15 dakika içinde ödeme yapılmadı. Siparişiniz iptal edildi.'
+    if (order.cancellationReason === 'PAYMENT_FAILED') return 'Ödeme reddedildi. Siparişiniz iptal edildi.'
+    return 'Siparişiniz iptal edildi. Stok geri açıldı.'
+  }
+  if (order.status === 'IADE_EDILDI') return 'Ödeme iade edildi. Stok geri açıldı.'
+  if (order.status === 'ONAYLANDI') return order.refundRequested ? 'İade talebi işleniyor.' : 'Ödeme başarıyla tamamlandı.'
+  if (order.payment && order.payment.status !== 'PENDING') return 'Ödeme sonucu siparişe işleniyor.'
+  return 'Ödeme için sipariş tarihinden itibaren 15 dakikanız var.'
 }
 
 const payments = {
@@ -22,7 +51,7 @@ export function Receipt({ order }: { order: Order }) {
     <section className="receipt-card">
       <div className="receipt-head">
         <span className="eyebrow">SİPARİŞ DURUMU</span>
-        <h2 aria-live="polite">{states[order.status]}</h2>
+        <h2 aria-live="polite">{orderLabel(order)}</h2>
       </div>
 
       <div className="receipt-meta">
@@ -61,11 +90,10 @@ export function Receipt({ order }: { order: Order }) {
       </div>
 
       <p className="receipt-payment">
-        Ödeme · {order.payment ? payments[order.payment.status] : 'Kayıt hazırlanıyor'}
+        Ödeme · {order.payment ? payments[order.payment.status] :
+          order.payment === null ? 'Kayıt hazırlanıyor' : 'Şu an gösterilemiyor'}
       </p>
-      {order.refundRequested && order.status === 'ONAYLANDI' && (
-        <p className="muted">İade talebi işleniyor.</p>
-      )}
+      <p className="muted" role="status">{receiptMessage(order)}</p>
     </section>
   )
 }
@@ -87,7 +115,7 @@ export function Track({ initial }: { initial: Lookup | null }) {
         if (!active) return
         setOrder(result)
         setError('')
-        if (result.status === 'ODEME_BEKLIYOR' || (result.status === 'ONAYLANDI' && result.refundRequested)) {
+        if (awaitingUpdate(result)) {
           timer = setTimeout(load, 1200)
         }
       } catch (err) {
