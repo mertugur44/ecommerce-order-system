@@ -1,167 +1,250 @@
-# E-commerce order system
 
-[![CI](https://github.com/mertugur44/ecommerce-order-system/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mertugur44/ecommerce-order-system/actions/workflows/ci.yml?query=branch%3Amain)
+# Uğur — E-Commerce Order System
 
-Uğur is a Turkish storefront built with React, TypeScript and Vite. A NestJS backend for frontend (BFF) serves the built site and its same-origin API. The browser uses only the BFF. The product service owns descriptions, variants, prices and image references in MongoDB. It stores full-size WebP images and thumbnails in a local Docker volume.
+Uğur is a full-stack e-commerce platform built with React, NestJS and an event-driven microservices architecture. It provides a Turkish storefront, customer accounts, product administration, inventory management and a simulated payment system.
 
-The order service owns SKU inventory, reservations and orders in PostgreSQL. It reads published products over HTTP and saves the agreed prices with each order. The payment service has a separate PostgreSQL database and a deterministic fake provider. Orders and payments communicate through Kafka. The project runs locally. Real payment gateways, cloud services and live deployment are out of scope.
+The project focuses on distributed system reliability, transactional consistency, concurrent stock management and fault-tolerant order processing using Apache Kafka, PostgreSQL and MongoDB.
 
-## Storefront
+## Application Preview
 
-| Homepage | Catalog | Product detail |
-| --- | --- | --- |
-| [![Uğur storefront homepage](docs/screenshots/storefront.jpg)](docs/screenshots/storefront.jpg) | [![Catalog with category filters and search](docs/screenshots/catalog.jpg)](docs/screenshots/catalog.jpg) | [![Product size options and stock availability](docs/screenshots/product.jpg)](docs/screenshots/product.jpg) |
+### Storefront
 
-## Architecture
+![Uğur Homepage](docs/screenshots/homepage.png)
 
-```text
-Browser (React) ── HTTP ── NestJS BFF
-                            ├── Product ── MongoDB + local images
-                            ├── Order   ── PostgreSQL (orders, inventory, customers)
-                            └── Payment ── PostgreSQL (payments)
+### Product Catalog & Shopping
 
-Order ── HTTP price lookup ── Product
-Order ── order.events ──► Kafka ──► Payment
-Payment ── payment.events ──► Kafka ──► Order
+| Product Catalog | Product Detail | Shopping Cart |
+| :---: | :---: | :---: |
+| [![Product Catalog](docs/screenshots/catalog.png)](docs/screenshots/catalog.png) | [![Product Detail](docs/screenshots/product-detail.png)](docs/screenshots/product-detail.png) | [![Shopping Cart](docs/screenshots/cart.png)](docs/screenshots/cart.png) |
+
+### Customer Account & Order History
+
+![Customer Order History](docs/screenshots/order-history.png)
+
+### Administration Panel
+
+| Product Management | Product Creation | Order Management |
+| :---: | :---: | :---: |
+| [![Product Management](docs/screenshots/admin-products.png)](docs/screenshots/admin-products.png) | [![Product Creation](docs/screenshots/admin-create-product.png)](docs/screenshots/admin-create-product.png) | [![Order Management](docs/screenshots/admin-orders.png)](docs/screenshots/admin-orders.png) |
+
+## Key Features
+
+| Feature | Description |
+| --- | --- |
+| Product Catalog | Category filters, product search, color and size variants, WebP images and stock availability |
+| Shopping Cart | Variant-based purchasing, quantity validation and server-side price verification |
+| Customer Accounts | Registration, authentication, profile management, password changes and personal order history |
+| Order Management | Atomic stock reservations, price snapshots, guest order tracking and order lifecycle management |
+| Payment Processing | Simulated payment approval, rejection, expiration and asynchronous refunds |
+| Administration Panel | Product creation, image management, publication controls, inventory adjustments and refund requests |
+| Event-Driven Processing | Kafka-based communication, Transactional Outbox, idempotent consumers and failure recovery |
+| Security | Password hashing, session revocation, access control, rate limiting and CSRF protection |
+
+## Technology Stack
+
+| Layer | Technologies |
+| --- | --- |
+| Frontend | React, TypeScript, Vite |
+| Backend | Node.js, NestJS, REST API |
+| Relational Database | PostgreSQL 18 |
+| Document Database | MongoDB 8.0 |
+| Message Broker | Apache Kafka 4.1.2 |
+| Architecture | Microservices, Backend for Frontend (BFF), Event-Driven Architecture |
+| Design Patterns | Transactional Outbox, Idempotent Consumer, Compensating Transactions |
+| Security | scrypt, HttpOnly Cookies, Session-Based Authentication, CSRF Protection |
+| Testing | Unit Testing, Integration Testing, Testcontainers, Playwright |
+| Infrastructure & CI | Docker, Docker Compose, GitHub Actions |
+
+## System Architecture
+
+```mermaid
+flowchart TD
+    UI["React Storefront & Admin Panel"]
+    BFF["NestJS Backend for Frontend"]
+
+    UI -->|HTTP / REST API| BFF
+
+    BFF --> Product["Product Service"]
+    BFF --> Order["Order Service"]
+    BFF --> Payment["Payment Service"]
+
+    Product --> Mongo[("MongoDB")]
+    Product --> Images[("WebP Image Storage")]
+
+    Order --> OrderDB[("PostgreSQL - Orders, Inventory & Customers")]
+    Payment --> PaymentDB[("PostgreSQL - Payments")]
+
+    Order -->|Product & Price Validation| Product
+
+    Order -->|order.events| Kafka["Apache Kafka"]
+    Kafka -->|Order Events| Payment
+
+    Payment -->|payment.events| Kafka
+    Kafka -->|Payment Events| Order
+
+    Kafka --> DLQ["Dead-Letter Topics"]
 ```
 
-Each service owns its data. The BFF aggregates reads and controls access. The order service reserves stock, captures the catalog price in integer kuruş and writes an outbox event in one transaction. The payment service simulates settlement. Both services use Kafka for state changes.
+Each microservice owns its data and business logic. The BFF provides a single entry point for the storefront, aggregates service responses and controls access to customer and administrative operations.
 
-## Run locally
+The order and payment services maintain separate PostgreSQL databases, while the product service uses MongoDB for catalog data and product variants.
 
-Use Docker Desktop with Linux containers or Docker Engine with Compose 2.24.4 or newer, Node.js 24.6+ or 26, and npm. Run the commands from the repository root with port 4173 free. The first command generates missing local credentials and preserves existing values. Keep the original database passwords when reusing volumes.
+Docker Compose exposes only the BFF to the host machine. Internal services, databases and Kafka communicate through a private container network.
 
-```sh
+## Order & Payment Lifecycle
+
+```mermaid
+flowchart TD
+    A["Customer Checkout"] --> B["Validate Product, Price & Stock"]
+    B --> C{"Stock Available?"}
+
+    C -->|No| D["Reject Order - HTTP 409"]
+    C -->|Yes| E["Reserve Stock & Create Order"]
+
+    E --> F["Awaiting Payment"]
+    F --> G{"Payment Outcome"}
+
+    G -->|Success| H["Confirmed"]
+    G -->|Failure or Expiration| I["Cancelled"]
+    I --> J["Restore Stock"]
+
+    H -->|Refund Requested| K["Refund Processing"]
+    K --> L["Refunded"]
+    L --> M["Restore Stock"]
+```
+
+Orders reserve inventory before payment processing begins. Successful payments confirm the order, while rejected or expired payments trigger cancellation and stock restoration.
+
+The payment deadline is 15 minutes. Late successful payments are compensated without confirming an expired order or releasing inventory twice.
+
+## Inventory & Transaction Management
+
+- Implemented atomic stock reservations using PostgreSQL transactions and conditional inventory updates to prevent overselling.
+- Stored order records, price snapshots, idempotency keys and outbox events within a single database transaction.
+- Enforced SKU uniqueness and server-side product validation to prevent invalid purchases and price manipulation.
+- Implemented request idempotency to prevent duplicate orders during concurrent submissions and network retries.
+- Disabled purchasing when inventory availability cannot be verified.
+
+## Event-Driven Architecture & Fault Tolerance
+
+The order and payment services exchange asynchronous events through Apache Kafka.
+
+| Kafka Topic | Events |
+| --- | --- |
+| `order.events` | OrderCreated, OrderCancelled, RefundRequested |
+| `payment.events` | PaymentSucceeded, PaymentFailed, PaymentRefunded |
+| `order.events.dlq` | Invalid or permanently rejected order events |
+| `payment.events.dlq` | Invalid or permanently rejected payment events |
+
+### Transactional Outbox
+
+Business changes and outgoing events are committed within the same database transaction. Pending events are published to Kafka and marked as published only after broker acknowledgment.
+
+Unpublished events remain available for recovery after service interruptions.
+
+### Idempotent Consumers
+
+Consumers record processed event IDs in the same transaction as business updates and commit Kafka offsets only after successful processing.
+
+This prevents duplicate event deliveries from creating duplicate payments or repeated inventory adjustments.
+
+### Failure Recovery
+
+- Resumes pending outbox events after service restarts.
+- Retries transient processing failures.
+- Routes invalid events to dead-letter topics.
+- Preserves uncommitted offsets when dead-letter publishing fails.
+- Compensates late payments and restores stock through controlled state transitions.
+- Supports request tracing through correlation IDs.
+
+## Security & Access Control
+
+| Security Mechanism | Implementation |
+| --- | --- |
+| Password Security | scrypt password hashing and password complexity validation |
+| Customer Authentication | Persistent sessions with hashed tokens and server-side revocation |
+| Administrator Authentication | Separate administrator sessions and server-side service credentials |
+| Authorization | Customer-specific order access and protected administrative operations |
+| Session Security | HttpOnly and SameSite=Strict cookies |
+| CSRF Protection | Custom request header validation and cross-site write rejection |
+| Rate Limiting | Authentication attempt limits |
+| Input Validation | Server-side validation of products, prices, quantities, images and event payloads |
+
+Customer sessions are revoked on logout, and password changes invalidate other active sessions. Administrative credentials and internal service tokens remain server-side.
+
+## Testing & Performance
+
+The project uses automated unit, integration and end-to-end tests to validate business rules, distributed communication, security and failure recovery.
+
+| Verification | Result |
+| --- | --- |
+| Automated Test Suite | **77/77 tests passed** — 31 unit, 37 integration and 9 Playwright tests |
+| Concurrent Stock Reservation | **50 concurrent requests** for one available unit: 1 successful reservation, 49 HTTP 409 responses, zero overselling |
+| Order Idempotency | Repeated purchase requests produce a single order |
+| Payment Outage Recovery | **3/3 orders recovered** after payment service restart |
+| Code Quality | Type checking, linting and production build passed |
+
+Integration tests use isolated MongoDB, PostgreSQL and Kafka containers through Testcontainers. Playwright validates storefront functionality, checkout, customer isolation, payment outcomes, refunds and administrative operations.
+
+GitHub Actions automates verification on pull requests and pushes to the main branch.
+
+[View CI Results](https://github.com/mertugur44/ecommerce-order-system/actions/runs/52423913363)
+
+## Getting Started
+
+### Prerequisites
+
+- Docker Desktop with Linux containers or Docker Engine
+- Docker Compose 2.24.4+
+- Node.js 24.6+ or 26
+- npm
+- Available local port 4173
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/mertugur44/ecommerce-order-system.git
+cd ecommerce-order-system
+```
+
+### 2. Configure Local Credentials
+
+Generate missing environment credentials while preserving existing values:
+
+```bash
 node -e "const fs=require('node:fs'), file='.env';const env=fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';for(const key of ['POSTGRES_PASSWORD','PAYMENT_DB_PASSWORD','ADMIN_TOKEN','ADMIN_PASSWORD'])if(!env.split(/\r?\n/).some(line=>line.startsWith(key+'=')))fs.appendFileSync(file,'\n'+key+'='+require('node:crypto').randomBytes(32).toString('hex')+'\n',{mode:0o600})"
+```
+
+See [`.env.example`](.env.example) for environment configuration.
+
+### 3. Start the Application
+
+```bash
 docker compose up -d --build --wait
+```
+
+### 4. Initialize Demo Data
+
+```bash
 docker compose exec -T product npm run seed
 docker compose exec -T order npm run seed:stock
-curl -fsS http://127.0.0.1:4173/api/products
-curl -fsS "http://127.0.0.1:4173/api/products?category=footwear&q=Kanvas"
-curl -fsS http://127.0.0.1:4173/api/products/000000000000000000000002
 ```
 
-The catalog seed command inserts seven published products with 44 unique SKUs (including multi-color clothing variants with color-mapped studio WebP photography). The inventory seed (`npm run seed:stock`) initializes demo stock in PostgreSQL using `ON CONFLICT DO NOTHING`, so repeating either command preserves existing catalog edits, customer accounts, orders, and legitimate inventory changes. Open any returned `thumbnailUrl` or `url` relative to `http://127.0.0.1:4173/api`.
+The seed commands initialize seven products with 44 unique SKUs and demo inventory. Repeating these commands preserves existing catalog edits, customer accounts, orders and inventory changes.
 
-Compose exposes only the BFF on loopback port 4173. The three service APIs are internal. MongoDB, both PostgreSQL instances and Kafka run on the private Compose network. The one-shot `topics` container creates the topics and exits successfully. The `catalog`, `images`, `orders`, `payments` and `kafka` volumes persist through `docker compose down` and subsequent startup. Keep the original passwords for existing PostgreSQL volumes.
+### 5. Open the Application
 
-## Shop and administration
-
-Open [Uğur](http://127.0.0.1:4173). The interface is in Turkish. For a quick demo, choose the green shirt in size M (one unit on a fresh install). Size L starts sold out. Save the order number for guest tracking.
-
-- **Catalog and cart** support search, category filters, color-specific images and stock limits. Enter an email and submit the order. The order service checks stock and price again at checkout.
-- **Test payment** offers success or rejection once the payment record is ready. No card details or real money are involved. The receipt refreshes while payment or a refund is being processed.
-- **Guest tracking** requires the order number and the exact checkout email. A mismatch returns 404.
-- **Customer accounts** at [Account](http://127.0.0.1:4173/#hesap) support registration, login, profile editing, password changes and order history. New passwords require 12–128 characters with uppercase, lowercase, a digit and a special character. Passwords use scrypt. The order service stores only hashes of seven-day session tokens. Logout revokes the session and a password change revokes other sessions. A shared email never grants ownership of past guest orders.
-- **Administration** at [Admin](http://127.0.0.1:4173/#yonetim) uses the local `ADMIN_PASSWORD`. Manage products, images, publication and inventory, or open a confirmed order and request a refund. The eight-hour admin session ends on logout or BFF restart. The service token stays server-side.
-
-The BFF uses separate HttpOnly, SameSite=Strict cookies for customers and administrators. It rate-limits authentication attempts and requires `X-Storefront: 1` on writes. Cross-site writes are rejected.
-
-## Product API
-
-The following service paths are internal. The BFF exposes product routes under `/api` and resolves image links under the same prefix. Use the BFF session for administrative routes. Browser writes require `X-Storefront: 1`.
-
-
-
-| Method and path | Behavior |
+| Interface | URL |
 | --- | --- |
-| `GET /products` | Published products with the lowest variant price and first thumbnail |
-| `GET /products/:id` | Published details, variants and ordered image links |
-| `GET /products/:id/images/:imageId` | Full-size WebP |
-| `GET /products/:id/images/:imageId/thumbnail` | WebP up to 320 × 320 pixels |
-| `GET /admin/products`, `GET /admin/products/:id` | List and inspect products in either state |
-| `POST /admin/products` | Create a draft |
-| `PUT /admin/products/:id` | Replace editable fields while preserving status and images |
-| `POST /admin/products/:id/publish` | Publish a product |
-| `POST /admin/products/:id/unpublish` | Return a product to draft |
-| `POST /admin/products/:id/images` | Append one multipart `file` |
-| `GET /admin/products/:id/images/:imageId` | Preview a full-size image, including drafts |
-| `PUT /admin/products/:id/images/order` | Supply `{"imageIds":["…","…"]}` with every current ID exactly once |
-| `DELETE /admin/products/:id/images/:imageId` | Remove the image and thumbnail |
+| Storefront | [http://127.0.0.1:4173](http://127.0.0.1:4173) |
+| Customer Account | [http://127.0.0.1:4173/#hesap](http://127.0.0.1:4173/#hesap) |
+| Administration Panel | [http://127.0.0.1:4173/#yonetim](http://127.0.0.1:4173/#yonetim) |
 
-Both lists accept `category`, `q`, `page` and `limit`. Search matches literal substrings in names, descriptions and SKUs case-insensitively. Pages start at 1 with 20 items by default and a maximum of 100. A product without images has a null thumbnail.
+Use the `ADMIN_PASSWORD` value from the local `.env` file to access the administration panel.
 
-Every product requires `name`, `description`, `material`, `category` and 1–100 variants. Each variant requires `color`, a unique `sku` and a positive integer `priceKurus` in Turkish kuruş. SKUs are trimmed and uppercased. Valid codes contain up to 64 ASCII letters, digits, underscores or hyphens and start with a letter or digit.
+### Run Automated Tests
 
-| Category | Additional variant fields |
-| --- | --- |
-| `clothing` | `size` as text |
-| `footwear` | `shoeSize` from 15 to 55 in half-size increments |
-| `home` | `dimensionsCm` with positive numeric `width`, `height` and `depth` |
-
-The service checks image content and MIME type, accepts static JPEG, PNG and WebP up to 5 MiB and 16 megapixels, and strips metadata during conversion. A product can have up to ten images. Draft products and their public image URLs return 404. Every response carries an `X-Correlation-Id` for matching request logs.
-
-Invalid input returns 400, missing resources return 404, SKU conflicts and stale image orders return 409, oversized uploads return 413 and unsupported formats return 415.
-
-## Inventory and orders
-
-The BFF combines a product and a single batch stock lookup in one response. Each variant has `available` with zero for uninitialized stock and null when the stock service is unavailable. The product stays visible and the interface disables purchase when stock is unknown.
-
-| Method and path | Behavior |
-| --- | --- |
-| `GET /health` | Check order service database connectivity |
-| `GET /admin/stock/:sku` | Read available units, or 404 for an uninitialized SKU |
-| `PATCH /admin/stock/:sku` | Apply a nonzero integer `delta` atomically. A positive adjustment can initialize stock. |
-| `POST /orders` | Reserve stock, persist price snapshots and return the order with HTTP 201 |
-
-Orders require an email and 1–50 distinct SKUs. Each line contains a 24-character hexadecimal product ID, SKU and integer quantity from 1 to 10,000. Client prices and extra fields return 400. The catalog must confirm the SKU belongs to the published product. Missing products or variants return 422. A catalog timeout or invalid response returns 503. The entire catalog lookup has a two-second deadline and forwards `X-Correlation-Id`.
-
-Use a fresh `Idempotency-Key` for each purchase and reuse it for retries. Keys accept 1–128 ASCII letters, digits, dots, underscores, colons or hyphens. A completed retry returns the stored order even if the catalog is offline. Changing the email, product, SKU or quantity under the same key returns 409. Reordering lines and normalizing SKU case preserve the request identity.
-
-The order, key, conditional stock decrements, item snapshots and `OrderCreated` outbox record commit together. Insufficient stock returns 409 and rolls back all lines. Failed attempts leave the key available. PostgreSQL guards item immutability and the valid transitions from `ODEME_BEKLIYOR` to `ONAYLANDI` or `IPTAL`, and from `ONAYLANDI` to `IADE_EDILDI`.
-
-## BFF order, account and payment routes
-
-| Method and path | Behavior |
-| --- | --- |
-| `POST /api/orders` | Forward the order body and Idempotency-Key (binds `customer_id` when a customer session is active) |
-| `POST /api/orders/track` | Verify `orderId` and `email`, then combine order and payment data |
-| `POST /api/orders/:id/settle` | Verify email before simulating `success` or `failure` |
-| `GET /api/auth/session` | Return the signed-in customer profile or `null` |
-| `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout` | Register, sign in (rate-limited), or revoke the persistent `doku_customer` session |
-| `GET /api/account/me`, `PATCH /api/account/me`, `POST /api/account/password` | Read or update customer profile and rotate password (revoking other sessions) |
-| `GET /api/account/orders`, `GET /api/account/orders/:id` | List or view details and payment state strictly for the authenticated customer's own orders (`404` otherwise) |
-| `POST /api/admin/login`, `POST /api/admin/logout` | Start or revoke an administrator session (`doku_admin`) |
-| `GET /api/admin/orders`, `GET /api/admin/orders/:id` | List orders or view details and payment state |
-| `POST /api/admin/orders/:id/refund` | Request a refund for a confirmed order |
-
-Customer logout returns 204 after the order service confirms revocation. If the service is unavailable, the BFF returns 503 and keeps the cookie so the customer can retry. The storefront clears the checkout lookup on logout or a change of identity.
-
-Order details combine the stored order and payment status. A null payment means the record is still being created. When the payment service is unavailable, the BFF omits the payment field and the receipt keeps the order visible. A refund request is asynchronous. For cancelled orders with a missing, pending or successful payment, tracking and both detail views retry up to five times with increasing delays. A failed or refunded payment stops polling. Use **Durumu yenile** to restart the checks.
-
-| Customer outcome | Stored order state | Inventory effect |
-| --- | --- | --- |
-| Awaiting payment | `ODEME_BEKLIYOR` | Reserved until settlement or cancellation |
-| Successful payment | `ONAYLANDI` | Reservation remains consumed |
-| Rejection | `IPTAL`, `PAYMENT_FAILED` | Released once |
-| Expiration | `IPTAL`, `PAYMENT_EXPIRED` | Released once |
-| Late success after cancellation | `IPTAL`, original reason retained | Payment compensated without a second release |
-| Refund in progress | `ONAYLANDI`, `refundRequested: true` | Held until confirmation |
-| Refund completed | `IADE_EDILDI` | Released once |
-
-The order service stores `cancellationReason` with the state change. Older cancellations without a recorded reason display a generic cancellation message.
-
-## Events and recovery
-
-Each message uses `orderId` as its Kafka key and includes `eventId`, `type`, `version`, `occurredAt`, `correlationId`, `orderId` and `data.amountKurus`. The service validates the envelope, key and amount before applying changes.
-
-- `order.events` carries `OrderCreated`, `OrderCancelled` and `RefundRequested`. The payment service creates one record per order and retains a cancellation marker even if cancellation arrives first.
-- `payment.events` carries `PaymentSucceeded`, `PaymentFailed` and `PaymentRefunded`. A timely success confirms the order. Failure or expiry cancels it and restores stock once.
-- The payment deadline is 15 minutes after order creation. The order service checks it under a row lock when processing payment events. The expiry worker scans up to 50 overdue orders per pass and normally waits one second between passes. Stock becomes available when cancellation commits. An outage, lock wait or worker backlog can delay that release beyond the deadline. A late success triggers compensation and the order remains `IPTAL`. A normal refund restores stock when `PaymentRefunded` arrives and changes the status to `IADE_EDILDI`.
-
-Each service publishes its oldest pending outbox row and marks it published only after Kafka acknowledges the write. Restarting the service resumes pending rows. Delivery can repeat after a crash. Consumers record the event ID in `processed_events` in the same transaction as business changes, then commit the Kafka offset.
-
-Invalid payloads, mismatched keys and permanent domain rejections go to `order.events.dlq` or `payment.events.dlq` with the original value, reason and source position. A failed dead-letter write leaves the offset uncommitted. Inspect dead letters before manually replaying corrected events. For database and other unexpected processing failures, the consumer retries up to three attempts, then reconnects from the committed offset after a delay. A persistent failure can delay later events until recovery, subject to Kafka retention.
-
-To exercise a payment outage, run `docker compose stop payment`, place orders and run `docker compose start payment`. Check each payment record before simulating settlement. Use `docker compose logs order payment` to follow correlation IDs. Health endpoints check database connectivity. The local Kafka deployment uses one broker with replication factor one. Existing Phase 2 orders have no historical creation events. Pending ones expire based on their original creation time.
-
-## Development and verification
-
-The [main branch CI run](https://github.com/mertugur44/ecommerce-order-system/actions/runs/52423913363) passed all **77 tests** (31 unit, 37 integration and 9 Playwright). Type checking, lint and build also passed.
-
-Use Node.js 24.6+ or 26, npm and a running Docker engine. Integration tests start isolated MongoDB 8.0, PostgreSQL 18 and Apache Kafka 4.1.2 containers, a temporary image directory and an HTTP catalog fixture. They do not require the Compose stack.
-
-```sh
+```bash
 npm ci --ignore-scripts
 npm run typecheck
 npm run lint
@@ -171,22 +254,24 @@ npm run test:integration
 npm run test:browser
 ```
 
-The browser suite needs Google Chrome locally. It creates a new Compose project with a random loopback port, temporary credentials and memory-backed storage. It seeds the seven-product catalog and demo stock, runs one Playwright worker and stops the test stack in a finally block. Existing demo databases and the local environment file are independent of this run.
+Integration tests require a running Docker engine. The local browser test suite requires Google Chrome.
 
-The nine Playwright tests cover checkout, tracking, rejection, expiry, refunds, mobile stock limits, product administration, account isolation and color-specific inventory. Two tests check recovery from missing payment data, bounded retries and manual refresh after cancellation. The expiry scenario ages a single test order in the temporary database and lets the real worker cancel it.
+### Stop the Application
 
-The service suites check authorization, CSRF, idempotency, rejection, expiration under lock contention, duplicate events, dead letters, outbox recovery and stock restoration. The concurrency test submits 50 purchases for one unit and expects one reservation and 49 conflicts. The outage test expects all three orders to complete after the payment service restarts.
+```bash
+docker compose down
+```
 
-[GitHub Actions](.github/workflows/ci.yml) runs the same checks on pull requests and pushes to `main`. The Linux runner installs Playwright Chromium and its system dependencies. Use `npm test` for a combined local build and service test run.
+Database records, product images and Kafka data persist in Docker volumes. Preserve existing database credentials when restarting the application.
 
-Run `npm run dev:web` for Vite development with the local BFF running. The development proxy forwards `/api` to port 4173. For standalone BFF execution, build first, configure `PRODUCT_URL`, `ORDER_URL`, `PAYMENT_URL`, `ADMIN_TOKEN` and `ADMIN_PASSWORD`, then run `npm run start:bff`.
+## Project Scope
 
-For direct execution outside Docker, set `MONGODB_URI` to a reachable MongoDB instance and run `npm run build`, `npm run seed` and `npm start`. Defaults use `127.0.0.1:3000`, MongoDB on `127.0.0.1:27017` and the local `storage` directory. See `.env.example` for variable names.
+Uğur is a local demonstration of distributed e-commerce architecture and reliable order processing. Payments are simulated without collecting card details or processing real money.
 
-For standalone execution, configure separate PostgreSQL connection settings (`PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`) for each process and point `KAFKA_BROKERS` at a broker with the four topics above. Set `POSTGRES_PASSWORD` and `PRODUCT_URL` for the order service and `PAYMENT_DB_PASSWORD` for the payment service. Run `npm run build`, then `npm run start:order` and `npm run start:payment` in separate terminals.
+The project uses a single Kafka broker and does not include production deployment, real payment gateway integration, email verification or password recovery.
 
-## Limitations
+## Author
 
-This is a local demonstration with a single Kafka broker, a fake payment provider and process-local administrator sessions and rate limits. Email verification and password recovery are outside the scope. Use fictional customer data. MongoDB and the image directory are separate resources, so interrupted writes or deletions can leave unreferenced files. Public image access always checks the current product record.
+**Mert Uğur** — Software Engineering
 
-See [architecture decisions](docs/kararlar.md) for the design rationale.
+[GitHub Profile](https://github.com/mertugur44)
