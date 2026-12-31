@@ -273,5 +273,3 @@ The project uses a single Kafka broker and does not include production deploymen
 ## Author
 
 **Mert Uğur** — Software Engineering
-
-[GitHub Profile](https://github.com/mertugur44)
